@@ -528,10 +528,11 @@ router.group(() => {
  */
 const AiAssistantController = () => import('#controllers/Http/AiAssistantController')
 router.group(() => {
-  router.post('employee-summary', [AiAssistantController, 'generateEmployeeSummary'])
-  router.post('parse-resume', [AiAssistantController, 'parseResume'])
   router.post('query', [AiAssistantController, 'chatQuery'])
-  router.post('attendance-anomalies', [AiAssistantController, 'detectAttendanceAnomalies'])
-  router.post('leave-recommendation', [AiAssistantController, 'recommendLeaveApproval'])
-  router.post('expense-audit', [AiAssistantController, 'auditExpenseClaim'])
-}).prefix('api/ai').use(middleware.auth()).use(middleware.tenant()).use(middleware.permission({ anyOf: ['ai_query', 'employee_read'] }))
+  router.post('employee-summary', [AiAssistantController, 'generateEmployeeSummary']).use(middleware.permission({ anyOf: ['ai_query', 'employee_read'] }))
+  router.post('parse-resume', [AiAssistantController, 'parseResume']).use(middleware.permission({ anyOf: ['ai_query', 'employee_read'] }))
+  router.post('attendance-anomalies', [AiAssistantController, 'detectAttendanceAnomalies']).use(middleware.permission({ anyOf: ['ai_query', 'employee_read'] }))
+  router.post('leave-recommendation', [AiAssistantController, 'recommendLeaveApproval']).use(middleware.permission({ anyOf: ['ai_query', 'employee_read'] }))
+  router.post('expense-audit', [AiAssistantController, 'auditExpenseClaim']).use(middleware.permission({ anyOf: ['ai_query', 'employee_read'] }))
+}).prefix('api/ai').use(middleware.auth()).use(middleware.tenant())
+
