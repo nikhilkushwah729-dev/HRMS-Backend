@@ -431,15 +431,80 @@ Guidelines:
           `3. **Medical Certificate**: Agar aap 2 din se zyada chutti le rahe hain, toh doctor ka prescription submit karna rule hota hai.\n\n` +
           `Aap chahein toh mujhse kahein: *"Sick leave application draft kar do"*, main turant manager ko bhejne ke liye ready email bana dunga!`
       }
-      // C. TODAY'S ATTENDANCE STATUS
+      // Helper to format time safely in Indian Standard Time (hh:mm a)
+      const formatDisplayTime = (val: any): string => {
+        if (!val) return 'N/A'
+        const str = String(val).trim()
+        const timeRegex = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/
+        const m = str.match(timeRegex)
+        if (m) {
+          let hour = parseInt(m[1], 10)
+          const min = m[2]
+          const ampm = hour >= 12 ? 'PM' : 'AM'
+          hour = hour % 12 || 12
+          return `${hour.toString().padStart(2, '0')}:${min} ${ampm}`
+        }
+        try {
+          const dt = DateTime.fromISO(str).setZone('Asia/Kolkata')
+          if (dt.isValid) return dt.toFormat('hh:mm a')
+        } catch (_) {}
+        try {
+          const dt = DateTime.fromSQL(str).setZone('Asia/Kolkata')
+          if (dt.isValid) return dt.toFormat('hh:mm a')
+        } catch (_) {}
+        return str
+      }
+
+      // C.1. WRONG TIME / PUNCH MISMATCH / "CHECK-IN TIME GALAT BATA RAHE HO"
+      if (
+        (match('galat', 'wrong', 'sahi nahi', 'mismatch', 'theek nahi', 'incorrect', 'false', 'ghalat', 'different', 'change time', 'time error', 'galat bata') &&
+          match('time', 'check in', 'checkin', 'punch', 'in time', 'out time', 'attendance', 'bata rahe', 'timing', 'bata')) ||
+        match('galat time', 'time galat', 'check-in time galat', 'checkin time galat', 'in time galat', 'galat bata rahe', 'wrong time', 'wrong check in', 'punch galat', 'galat check', 'sahi time nahi')
+      ) {
+        reply =
+          `Aapka Check-in Time agar portal par galat display ho raha hai, toh kripya chinta na karein! 🙏\n\n` +
+          `🔍 **Time Mismatch Dikhne Ke Kaaran:**\n` +
+          `1. **Timezone Difference (UTC vs IST)**: Kai baar database UTC (+00:00) me time save karta hai jabki Bharat me Indian Standard Time (IST +05:30) hota hai, jisse lagbhag 5.5 ghante ka difference dikh sakta hai.\n` +
+          `2. **Biometric / Kiosk Device Sync**: Machine ya browser network delay ki vajah se punch stamp galat record ho sakta hai.\n` +
+          `3. **Multiple Punches**: Agar aapne 2 baar punch kiya tha, toh galat punch pick ho sakta hai.\n\n` +
+          `🛠️ **Isko Theek (Regularize) Karne Ka Exact Tareeqa:**\n` +
+          `Aap apni attendance ko khud bina kisi penalty ke theek kar sakte hain:\n` +
+          `1. Sidebar me **Self Service -> Attendance** par jayein.\n` +
+          `2. **'Regularization'** tab par click karein aur **'Request Regularization'** choose karein.\n` +
+          `3. Date me **aaj ki date (${todayDate})** select karein.\n` +
+          `4. Apna **Actual In-Time** (jis samay aap sach me office aaye the) enter karein.\n` +
+          `5. Reason me likhein: *"Punch time mismatch / Biometric sync correction"*.\n` +
+          `6. Submit karein. Manager ke approve karte hi attendance me exact correct time update ho jayega aur koi late mark ya salary deduction nahi lagega.\n\n` +
+          `📝 **Manager Ko Email Intimation (Copy Ready):**\n\n` +
+          `\`\`\`text\n` +
+          `Subject: Attendance Regularization Request (Punch Time Correction) - ${userName} (${userCode})\n\n` +
+          `Dear ${managerName},\n\n` +
+          `I noticed a time discrepancy in my attendance check-in record for ${todayDate}. Due to a biometric/timezone sync delay, the system has logged an incorrect punch time.\n\n` +
+          `My actual check-in time at the office was: [Enter Actual Time, e.g., 09:30 AM].\n\n` +
+          `I have submitted an Attendance Regularization request on the Self Service portal. Kindly approve the same so my record reflects accurate duty hours.\n\n` +
+          `Thank you.\n\n` +
+          `Regards,\n` +
+          `${userName}\n` +
+          `Emp Code: ${userCode}\n` +
+          `\`\`\``
+      }
+      // C.2. COMPLAINT / MISUNDERSTANDING ("MAINE KYA PUCHA THA OR KYA BATA RAHA")
+      else if (
+        match('kya pucha', 'kya bata raha', 'kuch bhi bol', 'sahi nahi bataya', 'wrong answer', 'galat jawab', 'ye kya hai', 'samajh nahi aaya', 'kya pucha tha')
+      ) {
+        reply =
+          `I apologize! 🙏 Maafi chahta hoon agar pichhle jawab me aapse misunderstanding hui.\n\n` +
+          `Main bilkul to-the-point aur exact madad karne ke liye ready hoon. Kripya batayein:\n\n` +
+          `• Agar aapka **Check-in / Punch time galat** show ho raha hai, toh aap sidebar me **Self Service -> Attendance -> Request Regularization** se apna actual time daal kar theek kar sakte hain.\n` +
+          `• Agar aapko koi **Application / Email draft** karwani hai (jaise Sick leave, Casual leave ya Resignation)?\n` +
+          `• Ya **Salary slip, PF, chutti (Leave), ya Kiosk PIN** ke baare me pooch rahe the?\n\n` +
+          `Aap bas ek line me batayein, main bilkul exact aur direct solution dunga!`
+      }
+      // C.3. TODAY'S ATTENDANCE STATUS
       else if (match('aaj ki attendance', 'today attendance', 'punch status', 'mera punch', 'haaziri', 'haziri status', 'check in hua ya nahi')) {
         if (todayAttendance) {
-          const inTime = todayAttendance.checkIn
-            ? DateTime.fromISO(todayAttendance.checkIn.toString()).toFormat('hh:mm a')
-            : (todayAttendance.checkIn ? String(todayAttendance.checkIn) : 'N/A')
-          const outTime = todayAttendance.checkOut
-            ? DateTime.fromISO(todayAttendance.checkOut.toString()).toFormat('hh:mm a')
-            : 'Abhi punch out nahi hua hai'
+          const inTime = formatDisplayTime(todayAttendance.checkIn)
+          const outTime = formatDisplayTime(todayAttendance.checkOut)
           const lateBadge = todayAttendance.isLate ? ' ⚠️ (Late Arrival - After Grace Period)' : ' ✅ (On Time)'
 
           reply =
@@ -450,7 +515,7 @@ Guidelines:
             `• 📊 Daily Status: **${todayAttendance.status.toUpperCase()}**\n\n` +
             (todayAttendance.checkOut
               ? `Aapka aaj ka shift complete record ho chuka hai.`
-              : `Day end hone par **Self Service -> Attendance** par ja kar 'Check Out' zaroor mark karein.`)
+              : `Day end hone par **Self Service -> Attendance** par ja kar 'Check Out' zaroor mark karein.\n\n💡 *Note: Agar Check-in time galat dikh raha ho, toh aap 'Request Regularization' se apna actual arrival time update kar sakte hain.*`)
         } else {
           reply =
             `Aapne aaj (${todayDate}) abhi tak attendance punch **nahi ki hai**! ⚠️\n\n` +
@@ -487,7 +552,7 @@ Guidelines:
           `• **Aapka Face ID Status**: ${isFaceRegistered ? 'Registered & ACTIVE ✅' : 'Abhi Registered NAHI hai ⚠️'}\n\n` +
           `**Kiosk Punching Options:**\n` +
           `1. **Face Scan (Super Fast 1-Sec)**: Kiosk camera ke samne aakar khade ho jayein, system turant aapko detect karke attendance punch kar dega.\n` +
-          `2. **PIN Code Punch**: 'Enter PIN' select karein -> Apna Code **${userCode}** dalein aur 4-digit PIN enter karein.\n` +
+          `2. **PIN Code Punch**: 'Enter PIN' par click karein -> Apna Code **${userCode}** dalein aur 4-digit PIN enter karein.\n` +
           `3. **QR Code**: Mobile app se Kiosk screen par display QR scan karein.\n\n` +
           `Face register karne ke liye sidebar me **Self Service -> Attendance** me **'Register Face'** option par click karein.`
       }
@@ -588,15 +653,35 @@ Guidelines:
           `Aapka bohot swagat hai ${userName}! 😊 Mujhe khushi hui ki main aapki madad kar saka.\n\n` +
           `Agar koi aur sawaal ya drafting ki zaroorat ho, toh bina jhijhak pooch lijiye. Have a productive day ahead!`
       }
-      // M. UNIVERSAL INTELLIGENT WORKPLACE ADVISOR (NO STATIC DUMMY TEXT!)
+      // M. CONVERSATIONAL SMART FALLBACK (NO ROBOTIC LISTS)
       else {
-        reply =
-          `Aapke sawaal: **"${rawPrompt}"** ke sandarbh me HR guidance:\n\n` +
-          `Main is vishay me aapko sahi direction deta hoon:\n\n` +
-          `1. **System Navigation**: Agar ye kisi request ya profile update se juda hai, toh aap sidebar me **Self Service** section me check kar sakte hain.\n` +
-          `2. **Drafting / Written Support**: Agar aapko is vishay par manager ya HR ko email ya application likhni hai, toh mujhe batayein — jaise: *"Is vishay par ek formal email draft kar do"* — main turant draft tayyar kar dunga.\n` +
-          `3. **Policy Ya Rule**: Agar ye company rules ya compensation se related hai, toh HR department policies ke anusaar standard compliance follow kiya jata hai.\n\n` +
-          `Kripya thoda aur specific batayein (jaise: leave apply karni hai, attendance theek karni hai, salary slip dekhni hai, ya koi application likhni hai) taaki main bilkul exact madad kar sakun!`
+        // Intelligently check context of the query
+        if (match('time', 'punch', 'check in', 'check-in', 'checkin', 'ghante', 'der', 'late')) {
+          reply =
+            `Aapke timing ya attendance se jude sawaal ke liye:\n\n` +
+            `• Office standard timing 09:30 AM se 06:30 PM hai (15-min grace period till 09:45 AM).\n` +
+            `• Agar check-in/out time me koi gadbadi hai, toh aap sidebar me **Self Service -> Attendance -> Request Regularization** se apna actual time daal kar submit kar sakte hain.\n` +
+            `• Manager ke approve karte hi correct timing record ho jayegi.`
+        } else if (match('salary', 'paisa', 'rupaye', 'kaat', 'kat', 'slip', 'cut')) {
+          reply =
+            `Salary ya deduction se related information:\n\n` +
+            `• Aap apna monthly payslip **Self Service -> Payroll** se download karke breakdown (Basic, HRA, PF 12%, ESIC) check kar sakte hain.\n` +
+            `• Agar kisi din ka salary galat kata hai, toh attendance regularization ya HR ticket raise karein.`
+        } else if (match('leave', 'chutti', 'chhutti', 'holiday')) {
+          reply =
+            `Leave se related assistance:\n\n` +
+            `• Aap **Self Service -> Leaves** me jakar balance dekh sakte hain aur nayi leave apply kar sakte hain.\n` +
+            `• Agar manager ko email bhejna hai, toh mujhe batayein: *"Leave application draft kar do"*, main turant formal email bana dunga.`
+        } else {
+          reply =
+            `Main aapki is vishay me poori madad kar sakta hoon! 😊\n\n` +
+            `Aapko kis cheez me help chahiye:\n` +
+            `• **Attendance / Time Issue**: Punch galat hona ya regularization request karna\n` +
+            `• **Letter Drafting**: Sick leave, casual leave, ya resignation application banana\n` +
+            `• **Payroll / Payslip**: Salary slip download ya PF deduction samajhna\n` +
+            `• **Company Rules**: Timings, leave rules ya notice period\n\n` +
+            `Aap apna sawaal thoda sa detail me likhein, main turant exact solution dunga!`
+        }
       }
 
       return response.ok({
