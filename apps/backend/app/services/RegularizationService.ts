@@ -167,13 +167,19 @@ export default class RegularizationService {
                     attendance.checkIn = parsedCheckIn
                 }
                 if (parsedCheckOut.isValid && request.checkOut) {
-                    attendance.checkOut = parsedCheckOut
+                    attendance.checkOut =
+                        attendance.checkIn && parsedCheckOut <= attendance.checkIn
+                            ? attendance.checkIn.plus({ seconds: 1 })
+                            : parsedCheckOut
                 }
-                if (calculatedWorkHours > 0) {
+                if (calculatedWorkHours > 0 && Attendance.persistsWorkHours()) {
                     attendance.workHours = calculatedWorkHours
                 }
+                const effectiveWorkHours = calculatedWorkHours > 0
+                    ? calculatedWorkHours
+                    : Number(attendance.workHours || 0)
                 const breakHours = Number(attendance.totalBreakMin || 0) / 60
-                attendance.netWorkHours = Math.max(0, parseFloat(((attendance.workHours || calculatedWorkHours) - breakHours).toFixed(2)))
+                attendance.netWorkHours = Math.max(0, parseFloat((effectiveWorkHours - breakHours).toFixed(2)))
 
                 // Status preservation and policy mapping:
                 if (isHalfDay) {
@@ -198,19 +204,29 @@ export default class RegularizationService {
                 attendance.modifiedBy = adminId
                 attendance.modifiedAt = DateTime.now()
                 await attendance.save()
+                if (!Attendance.persistsWorkHours() && calculatedWorkHours > 0) {
+                    attendance.$attributes.workHours = calculatedWorkHours
+                    attendance.$original.workHours = calculatedWorkHours
+                }
             } else {
                 let initialStatus: 'present' | 'half_day' | 'late' = 'present'
                 if (isHalfDay) {
                     initialStatus = 'half_day'
                 }
 
+                const createCheckIn = parsedCheckIn.isValid ? parsedCheckIn : DateTime.fromISO(`${dateStr}T09:00:00`)
+                const rawCreateCheckOut = parsedCheckOut.isValid ? parsedCheckOut : DateTime.fromISO(`${dateStr}T18:00:00`)
+                const createCheckOut = rawCreateCheckOut <= createCheckIn
+                    ? createCheckIn.plus({ hours: 9 })
+                    : rawCreateCheckOut
+
                 attendance = await Attendance.create({
                     employeeId: request.employeeId,
                     orgId: request.orgId,
                     attendanceDate: DateTime.fromISO(dateStr),
-                    checkIn: parsedCheckIn.isValid ? parsedCheckIn : DateTime.fromISO(`${dateStr}T09:00:00`),
-                    checkOut: parsedCheckOut.isValid ? parsedCheckOut : DateTime.fromISO(`${dateStr}T18:00:00`),
-                    workHours: calculatedWorkHours,
+                    checkIn: createCheckIn,
+                    checkOut: createCheckOut,
+                    ...(Attendance.persistsWorkHours() ? { workHours: calculatedWorkHours } : {}),
                     netWorkHours: calculatedWorkHours,
                     status: initialStatus,
                     isLate: false,
@@ -222,6 +238,10 @@ export default class RegularizationService {
                     modifiedBy: adminId,
                     modifiedAt: DateTime.now(),
                 })
+                if (!Attendance.persistsWorkHours()) {
+                    attendance.$attributes.workHours = calculatedWorkHours
+                    attendance.$original.workHours = calculatedWorkHours
+                }
             }
 
             request.attendanceId = attendance.id

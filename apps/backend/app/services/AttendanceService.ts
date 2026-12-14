@@ -407,7 +407,15 @@ export default class AttendanceService {
             .where('holiday_date', todayStr)
             .first()
 
-        const { latitude, longitude, deviceInfo, shiftId, ...rest } = data
+        const {
+            latitude,
+            longitude,
+            deviceInfo,
+            shiftId,
+            workHours: _ignoredWorkHours,
+            work_hours: _ignoredWorkHoursSnake,
+            ...rest
+        } = data
 
         try {
             return await Attendance.create({
@@ -472,29 +480,29 @@ export default class AttendanceService {
             throw new Exception('Cannot update attendance: payroll for this period is locked or already paid', { status: 400 })
         }
 
-        attendance.checkOut = now
-        attendance.checkOutLat = data.latitude
-        attendance.checkOutLng = data.longitude
-
-        // Calculate work hours
+        let computedWorkHours = 0
         if (attendance.checkIn) {
             const checkInDateTime = attendance.checkIn instanceof DateTime
                 ? attendance.checkIn
                 : DateTime.fromISO(String(attendance.checkIn))
-            const diff = now.diff(checkInDateTime, ['hours', 'minutes']).toObject()
+            attendance.checkOut = now <= checkInDateTime ? checkInDateTime.plus({ seconds: 1 }) : now
+            const diff = attendance.checkOut.diff(checkInDateTime, ['hours', 'minutes']).toObject()
             const rawHours = Math.max(0, (diff.hours || 0) + (diff.minutes || 0) / 60)
             if (rawHours > 24) {
-                attendance.workHours = 24.0
+                computedWorkHours = 24.0
                 const noteMsg = `Stale checkout (${rawHours.toFixed(1)}h elapsed). Capped at 24h for manager review.`
                 attendance.notes = attendance.notes ? `${attendance.notes}; ${noteMsg}` : noteMsg
             } else {
-                attendance.workHours = parseFloat(rawHours.toFixed(2))
+                computedWorkHours = parseFloat(rawHours.toFixed(2))
             }
             const breakHours = Number(attendance.totalBreakMin || 0) / 60
-            attendance.netWorkHours = Math.max(0, parseFloat((attendance.workHours - breakHours).toFixed(2)))
+            attendance.netWorkHours = Math.max(0, parseFloat((computedWorkHours - breakHours).toFixed(2)))
+            if (Attendance.persistsWorkHours()) {
+                attendance.workHours = computedWorkHours
+            }
 
             // Logic: Half Day if < 4 hours
-            if (attendance.workHours < 4) {
+            if (computedWorkHours < 4) {
                 attendance.isHalfDay = true
                 attendance.status = 'half_day'
             } else {
@@ -505,12 +513,13 @@ export default class AttendanceService {
             }
 
             // Logic: Overtime if > 9 hours (assuming 8h shift + 1h buffer)
-            if (attendance.workHours > 9) {
-                attendance.isOvertime = true
-            } else {
-                attendance.isOvertime = false
-            }
+            attendance.isOvertime = computedWorkHours > 9
+        } else {
+            attendance.checkOut = now
         }
+
+        attendance.checkOutLat = data.latitude
+        attendance.checkOutLng = data.longitude
 
         if (data.source) attendance.source = data.source
         if (data.selfieUrl) attendance.selfieUrl = data.selfieUrl
@@ -518,6 +527,10 @@ export default class AttendanceService {
         if (data.deviceInfo) attendance.deviceInfo = data.deviceInfo
 
         await attendance.save()
+        if (!Attendance.persistsWorkHours() && attendance.checkIn) {
+            attendance.$attributes.workHours = computedWorkHours
+            attendance.$original.workHours = computedWorkHours
+        }
         return attendance
     }
 

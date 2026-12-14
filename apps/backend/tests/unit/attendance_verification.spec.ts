@@ -439,6 +439,65 @@ test.group('Attendance Module Final Verification', (group) => {
     assert.include(checkedOut.notes!, 'Stale checkout')
   })
 
+  test('Check-out and regularization do not write generated work_hours column when persistsWorkHours() is false', async ({ assert }) => {
+    const { tenantA, tenantB } = await setupTestTenants()
+    const originalPersistsWorkHours = Attendance.persistsWorkHours
+    Attendance.persistsWorkHours = () => false
+
+    try {
+      const todayIso = DateTime.now().toISODate()!
+      await Attendance.query()
+        .where('employee_id', tenantB.manager.id)
+        .whereRaw('DATE(attendance_date) = ?', [todayIso])
+        .delete()
+
+      const activePunch = await Attendance.create({
+        employeeId: tenantB.manager.id,
+        orgId: tenantB.org.id,
+        attendanceDate: DateTime.now(),
+        checkIn: DateTime.now().minus({ hours: 7, minutes: 45 }),
+        source: 'camera',
+        status: 'present',
+      })
+
+      const checkedOut = await attendanceService.checkOut(tenantB.manager.id, {
+        source: 'camera',
+        latitude: 26.1781,
+        longitude: 78.1394,
+      })
+
+      assert.equal(checkedOut.id, activePunch.id)
+      assert.isAtLeast(checkedOut.workHours || 0, 7.7)
+      assert.isAtLeast(checkedOut.netWorkHours, 7.7)
+
+      // In SQLite (no GENERATED ALWAYS trigger), omitting work_hours from UPDATE leaves DB column null
+      const persistedRow = await Attendance.find(activePunch.id)
+      assert.isNull(persistedRow!.workHours)
+
+      // Regularization create path also omits work_hours from INSERT
+      const pastDate = DateTime.now().minus({ days: 5 }).toISODate()!
+      const regReq = await regularizationService.submitRequest(tenantA.manager.id, tenantA.org.id, {
+        regularizationDate: pastDate,
+        type: 'missed_punch',
+        checkIn: '09:00:00',
+        checkOut: '17:00:00',
+        reason: 'Missed punch verification for MySQL generated column',
+      })
+      const approved = await regularizationService.processRequest(
+        regReq.id,
+        tenantA.admin.id,
+        tenantA.org.id,
+        'approved',
+        'Verified',
+      )
+      const regRow = await Attendance.find(approved.attendanceId!)
+      assert.isNull(regRow!.workHours)
+      assert.equal(regRow!.netWorkHours, 8)
+    } finally {
+      Attendance.persistsWorkHours = originalPersistsWorkHours
+    }
+  })
+
   test('Face recognition rejects unauthorized registration, cross-employee spoofing, and invalid vectors', async ({ assert }) => {
     const { tenantA } = await setupTestTenants()
     const faceController = new FaceRecognitionController(attendanceService)

@@ -1,11 +1,16 @@
 import { DateTime } from 'luxon'
 import { BaseModel, column, belongsTo } from '@adonisjs/lucid/orm'
 import type { BelongsTo } from '@adonisjs/lucid/types/relations'
+import db from '@adonisjs/lucid/services/db'
 import Employee from '#models/employee'
 import Organization from '#models/organization'
 import Shift from '#models/shift'
 
 export default class Attendance extends BaseModel {
+    static persistsWorkHours(): boolean {
+        return String(db.connection().dialect.name).includes('sqlite')
+    }
+
     @column({ isPrimary: true })
     declare id: number
 
