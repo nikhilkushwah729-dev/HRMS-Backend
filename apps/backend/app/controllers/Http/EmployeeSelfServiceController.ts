@@ -19,12 +19,12 @@ export default class EmployeeSelfServiceController {
     vine.object({
       requestType: vine.enum(['leave', 'wfh', 'attendance_correction', 'expense_claim', 'travel_request', 'gate_pass'] as const),
       title: vine.string().trim().minLength(3).maxLength(180),
-      description: vine.string().trim().optional(),
-      requestDate: vine.string().optional(),
-      startDate: vine.string().optional(),
-      endDate: vine.string().optional(),
-      amount: vine.number().optional(),
-      attachmentBase64: vine.string().optional(),
+      description: vine.string().trim().nullable().optional(),
+      requestDate: vine.string().nullable().optional(),
+      startDate: vine.string().nullable().optional(),
+      endDate: vine.string().nullable().optional(),
+      amount: vine.number().nullable().optional(),
+      attachmentBase64: vine.string().nullable().optional(),
       approverEmployeeId: vine.number().nullable().optional(),
     })
   )
@@ -94,7 +94,7 @@ export default class EmployeeSelfServiceController {
 
   async cancelRequest({ auth, params, request, response }: HttpContext) {
     const employee = auth.user!
-    await this.essService.cancelRequest(employee, Number(params.id))
+    const cancelled = await this.essService.cancelRequest(employee, Number(params.id))
     await this.auditLogService.log({
       orgId: employee.orgId,
       employeeId: employee.id,
@@ -105,7 +105,7 @@ export default class EmployeeSelfServiceController {
       newValues: { status: 'cancelled' },
       ctx: { request } as any,
     })
-    return response.ok({ status: 'success', message: 'Request cancelled successfully' })
+    return response.ok({ status: 'success', message: 'Request cancelled successfully', data: cancelled })
   }
 
   async approvalQueue({ auth, request, response }: HttpContext) {

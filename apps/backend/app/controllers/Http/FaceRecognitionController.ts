@@ -303,18 +303,28 @@ export default class FaceRecognitionController {
             }
             const matchScore = `${Math.round(similarity * 100)}%`
 
+            const latitude = request.input('latitude')
+            const longitude = request.input('longitude')
+            const deviceInfo = request.input('deviceInfo')
+
             try {
                 if (action === 'check_in') {
                     attendanceRecord = await this.attendanceService.checkIn(matchedEmployeeId, employee.orgId, {
                         source: 'face',
                         selfieUrl: storedSelfie,
                         biometricRef: matchScore,
+                        ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
+                        ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
+                        ...(deviceInfo ? { deviceInfo: String(deviceInfo) } : {}),
                     })
                 } else if (action === 'check_out') {
                     attendanceRecord = await this.attendanceService.checkOut(matchedEmployeeId, {
                         source: 'face',
                         selfieUrl: storedSelfie,
                         biometricRef: matchScore,
+                        ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
+                        ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
+                        ...(deviceInfo ? { deviceInfo: String(deviceInfo) } : {}),
                     })
                 }
             } catch (error: any) {

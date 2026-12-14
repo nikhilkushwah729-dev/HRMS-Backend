@@ -42,7 +42,14 @@ export default class ExpenseService {
         if (!approver) throw new Exception('Approver not found', { status: 404 })
 
         // 2. Authorization Check: Admin/HR or Direct Manager
-        const isAdmin = approver.role?.roleName === 'Admin' || approver.role?.roleName === 'HR'
+        const approverRoleName = String(approver.role?.roleName || '').trim().toLowerCase()
+        const isAdmin =
+            approver.role?.id === 1 ||
+            approver.role?.id === 2 ||
+            approver.role?.id === 3 ||
+            ['admin', 'hr', 'hr admin', 'hr manager', 'organization admin', 'super admin'].includes(approverRoleName) ||
+            approverRoleName.includes('admin') ||
+            approverRoleName.includes('hr manager')
         const isManager = expense.employee.managerId === approverId
 
         if (!isAdmin && !isManager) {

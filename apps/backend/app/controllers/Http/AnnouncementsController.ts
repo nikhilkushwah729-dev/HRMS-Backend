@@ -13,8 +13,12 @@ export default class AnnouncementsController {
             title: vine.string().maxLength(200),
             content: vine.string(),
             target: vine.enum(['all', 'department', 'role'] as const),
-            targetId: vine.number().optional(),
-            expiresAt: vine.string().optional(),
+            targetId: vine.number().nullable().optional(),
+            target_id: vine.number().nullable().optional(),
+            publishedAt: vine.string().nullable().optional(),
+            published_at: vine.string().nullable().optional(),
+            expiresAt: vine.string().nullable().optional(),
+            expires_at: vine.string().nullable().optional(),
         })
     )
 
@@ -38,7 +42,14 @@ export default class AnnouncementsController {
     async store({ auth, request, response }: HttpContext) {
         const employee = auth.user!
         const data = await request.validateUsing(AnnouncementsController.announcementValidator)
-        const announcement = await this.announcementService.create(employee.orgId, employee.id, data)
+        const announcement = await this.announcementService.create(employee.orgId, employee.id, {
+            title: data.title,
+            content: data.content,
+            target: data.target,
+            targetId: data.targetId ?? data.target_id ?? null,
+            publishedAt: data.publishedAt ?? data.published_at ?? null,
+            expiresAt: data.expiresAt ?? data.expires_at ?? null,
+        })
         return response.created({ status: 'success', data: announcement })
     }
 
@@ -51,19 +62,30 @@ export default class AnnouncementsController {
                     content: vine.string().optional(),
                     target: vine.enum(['all', 'department', 'role'] as const).optional(),
                     targetId: vine.number().nullable().optional(),
+                    target_id: vine.number().nullable().optional(),
+                    publishedAt: vine.string().nullable().optional(),
+                    published_at: vine.string().nullable().optional(),
                     expiresAt: vine.string().nullable().optional(),
+                    expires_at: vine.string().nullable().optional(),
                     deleted_at: vine.string().nullable().optional(),
+                    deletedAt: vine.string().nullable().optional(),
                 })
             )
         )
+
+        const resolvedTargetId = payload.targetId !== undefined ? payload.targetId : payload.target_id
+        const resolvedPublishedAt = payload.publishedAt !== undefined ? payload.publishedAt : payload.published_at
+        const resolvedExpiresAt = payload.expiresAt !== undefined ? payload.expiresAt : payload.expires_at
+        const resolvedDeletedAt = payload.deletedAt !== undefined ? payload.deletedAt : payload.deleted_at
 
         const updateData = {
             ...(payload.title !== undefined ? { title: payload.title } : {}),
             ...(payload.content !== undefined ? { content: payload.content } : {}),
             ...(payload.target !== undefined ? { target: payload.target } : {}),
-            ...(payload.targetId !== undefined ? { targetId: payload.targetId } : {}),
-            ...(payload.expiresAt !== undefined ? { expiresAt: payload.expiresAt } : {}),
-            ...(payload.deleted_at !== undefined ? { deletedAt: payload.deleted_at } : {}),
+            ...(resolvedTargetId !== undefined ? { targetId: resolvedTargetId } : {}),
+            ...(resolvedPublishedAt !== undefined ? { publishedAt: resolvedPublishedAt } : {}),
+            ...(resolvedExpiresAt !== undefined ? { expiresAt: resolvedExpiresAt } : {}),
+            ...(resolvedDeletedAt !== undefined ? { deletedAt: resolvedDeletedAt } : {}),
         }
 
         if (!Object.keys(updateData).length) {

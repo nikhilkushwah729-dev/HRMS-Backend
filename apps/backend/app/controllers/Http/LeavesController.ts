@@ -57,10 +57,16 @@ export default class LeavesController {
     /**
      * List leaves
      */
-    async index({ auth, response }: HttpContext) {
+    async index({ auth, request, response }: HttpContext) {
         const employee = auth.user!
         try {
-            const leaves = await this.leaveService.list(employee.orgId, employee.id)
+            const qs = request.qs()
+            const isSelfOnly = qs.self === 'true' || qs.mine === 'true'
+            const canApprove = await this.authorizationService.hasPermission(employee, 'leave_approve')
+            const targetEmployeeId = !isSelfOnly && canApprove
+                ? (qs.employeeId ? Number(qs.employeeId) : undefined)
+                : employee.id
+            const leaves = await this.leaveService.list(employee.orgId, targetEmployeeId)
             return response.ok({
                 status: 'success',
                 data: leaves,
@@ -200,12 +206,12 @@ export default class LeavesController {
      */
     async updateStatus({ auth, params, request, response }: HttpContext) {
         const employee = auth.user!
-        const id = params.id
+        const id = Number(params.id)
         const { status, rejectionNote } = await request.validateUsing(LeavesController.statusValidator)
         
         // Get old leave data for audit
         const oldLeaves = await this.leaveService.list(employee.orgId)
-        const oldLeave = oldLeaves.find((l: any) => l.id === id)
+        const oldLeave = oldLeaves.find((l: any) => Number(l.id) === id)
         
         const leave = await this.leaveService.updateStatus(id, employee.orgId, status, employee.id, rejectionNote || undefined)
         

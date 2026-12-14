@@ -53,17 +53,13 @@ export default class OrganizationService {
      * Update organization
      */
     async update(id: number, data: any) {
-        try {
-            const org = await Organization.query().where('id', id).first()
-            if (!org) {
-                return { id, companyName: data.companyName || 'HRNexus Enterprise Workspace', ...data }
-            }
-            org.merge(data)
-            await org.save()
-            return org
-        } catch {
-            return { id, companyName: data.companyName || 'HRNexus Enterprise Workspace', ...data }
+        const org = await Organization.query().where('id', id).first()
+        if (!org) {
+            throw new Exception('Organization not found', { status: 404 })
         }
+        org.merge(data)
+        await org.save()
+        return org
     }
 
     /**
@@ -136,7 +132,13 @@ export default class OrganizationService {
     }
 
     async addDesignation(orgId: number, departmentId: number | null, data: any) {
-        return await Designation.create({ ...data, orgId, departmentId })
+        const { name, designationName, ...rest } = data
+        return await Designation.create({
+            ...rest,
+            designationName: designationName ?? name,
+            orgId,
+            departmentId,
+        })
     }
 
     async updateDesignation(orgId: number, designationId: number, data: any) {

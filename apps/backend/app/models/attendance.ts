@@ -18,7 +18,13 @@ export default class Attendance extends BaseModel {
     @column()
     declare shiftId: number | null
 
-    @column.date()
+    @column.date({
+        serialize: (value: DateTime | string | null) => {
+            if (!value) return null
+            if (value instanceof DateTime) return value.toISODate()
+            return String(value).slice(0, 10)
+        },
+    })
     declare attendanceDate: DateTime
 
     @column.dateTime()

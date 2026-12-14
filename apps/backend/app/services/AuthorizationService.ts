@@ -159,6 +159,7 @@ export default class AuthorizationService {
     { key: 'reports_export', module: 'reports_analytics', resource: 'report', action: 'export', description: 'Export analytics and reports' },
     { key: 'settings_read', module: 'settings', resource: 'setting', action: 'read', description: 'View settings and configuration' },
     { key: 'settings_update', module: 'settings', resource: 'setting', action: 'update', description: 'Update settings and configuration' },
+    { key: 'audit_read', module: 'audit', resource: 'audit_log', action: 'read', description: 'View audit logs and activity history' },
     { key: 'rbac_manage', module: 'settings', resource: 'rbac', action: 'manage', description: 'Manage roles and permissions' },
     { key: 'impersonation_use', module: 'settings', resource: 'impersonation', action: 'use', description: 'Use supervised impersonation' },
     { key: 'ai_query', module: 'ai', resource: 'ai_assistant', action: 'query', description: 'Execute AI assistant queries' },
@@ -178,6 +179,7 @@ export default class AuthorizationService {
     reports_export: ['reports.view'],
     settings_read: ['settings.view'],
     settings_update: ['settings.view'],
+    audit_read: ['audit.view'],
     rbac_manage: ['roles.view'],
   }
 

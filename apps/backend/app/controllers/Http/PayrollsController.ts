@@ -1,6 +1,7 @@
 import { HttpContext } from '@adonisjs/core/http'
 import PayrollService from '#services/PayrollService'
 import AuditLogService from '#services/AuditLogService'
+import AuthorizationService from '#services/AuthorizationService'
 import { inject } from '@adonisjs/core'
 import vine from '@vinejs/vine'
 
@@ -8,7 +9,8 @@ import vine from '@vinejs/vine'
 export default class PayrollsController {
     constructor(
         protected payrollService: PayrollService,
-        protected auditLogService: AuditLogService
+        protected auditLogService: AuditLogService,
+        protected authorizationService: AuthorizationService = new AuthorizationService()
     ) { }
 
     static payrollValidator = vine.compile(
@@ -24,8 +26,17 @@ export default class PayrollsController {
      */
     async index({ auth, request, response }: HttpContext) {
         const employee = auth.user!
-        const { month, year } = request.qs()
-        const payrolls = await this.payrollService.list(employee.orgId, month, year)
+        const { month, year, employeeId, self } = request.qs()
+        const canManagePayroll = await this.authorizationService.hasPermission(employee, 'payroll_process')
+        const targetEmployeeId = self === 'true' || !canManagePayroll
+            ? employee.id
+            : (employeeId ? Number(employeeId) : undefined)
+        const payrolls = await this.payrollService.list(
+            employee.orgId,
+            month ? Number(month) : undefined,
+            year ? Number(year) : undefined,
+            targetEmployeeId
+        )
         return response.ok({
             status: 'success',
             data: payrolls,

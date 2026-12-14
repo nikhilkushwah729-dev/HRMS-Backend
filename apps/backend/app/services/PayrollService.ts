@@ -40,10 +40,11 @@ export default class PayrollService {
     /**
      * List payrolls
      */
-    async list(orgId: number, month?: number, year?: number) {
+    async list(orgId: number, month?: number, year?: number, employeeId?: number) {
         const query = Payroll.query().where('org_id', orgId)
         if (month) query.where('month', month)
         if (year) query.where('year', year)
+        if (employeeId) query.where('employee_id', employeeId)
         return await query.preload('employee')
     }
 }

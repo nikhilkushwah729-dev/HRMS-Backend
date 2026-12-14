@@ -21,6 +21,9 @@ export default class EmployeeInvitationsController {
     static respondValidator = vine.compile(
         vine.object({
             action: vine.enum(['accept', 'reject'] as const),
+            firstName: vine.string().trim().maxLength(100).optional(),
+            lastName: vine.string().trim().maxLength(100).optional(),
+            password: vine.string().minLength(8).optional(),
         })
     )
 
@@ -58,7 +61,10 @@ export default class EmployeeInvitationsController {
         }
     }
 
-    private async ensureEmployeeForInvitation(invitation: EmployeeInvitation) {
+    private async ensureEmployeeForInvitation(
+        invitation: EmployeeInvitation,
+        onboarding?: { firstName?: string; lastName?: string; password?: string }
+    ) {
         const existingEmployee = await Employee.query()
             .whereRaw('LOWER(email) = ?', [invitation.email.toLowerCase()])
             .whereNull('deleted_at')
@@ -71,6 +77,18 @@ export default class EmployeeInvitationsController {
 
             if (invitation.roleId && !existingEmployee.roleId) {
                 existingEmployee.roleId = invitation.roleId
+            }
+            if (onboarding?.firstName) {
+                existingEmployee.firstName = onboarding.firstName
+            }
+            if (onboarding?.lastName !== undefined) {
+                existingEmployee.lastName = onboarding.lastName || null
+            }
+            if (onboarding?.password) {
+                existingEmployee.passwordHash = onboarding.password
+                existingEmployee.mustChangePassword = false
+            }
+            if (existingEmployee.$isDirty) {
                 await existingEmployee.save()
             }
             return existingEmployee
@@ -83,15 +101,15 @@ export default class EmployeeInvitationsController {
                 orgId: invitation.orgId,
                 roleId: invitation.roleId || null,
                 employeeCode: `EMP-${invitation.orgId}-${invitation.id}`,
-                firstName: derivedName.firstName,
-                lastName: derivedName.lastName,
+                firstName: onboarding?.firstName || derivedName.firstName,
+                lastName: onboarding?.lastName !== undefined ? (onboarding.lastName || null) : derivedName.lastName,
                 email: invitation.email,
+                ...(onboarding?.password ? { passwordHash: onboarding.password, mustChangePassword: false } : { mustChangePassword: true }),
                 status: 'active',
                 emailVerified: true,
                 loginType: 'email',
                 phoneVerified: false,
                 phoneAuthEnabled: false,
-                mustChangePassword: true,
                 isLocked: false,
                 isInternational: false,
                 joinDate: DateTime.now(),
@@ -276,7 +294,7 @@ export default class EmployeeInvitationsController {
 
     async respond({ params, request, response }: HttpContext) {
         const { token } = params
-        const { action } = await request.validateUsing(EmployeeInvitationsController.respondValidator)
+        const { action, firstName, lastName, password } = await request.validateUsing(EmployeeInvitationsController.respondValidator)
 
         const invitation = await EmployeeInvitation.query()
             .where('token', token)
@@ -295,7 +313,11 @@ export default class EmployeeInvitationsController {
 
         if (action === 'accept') {
             try {
-                const createdEmployee = await this.ensureEmployeeForInvitation(invitation)
+                const createdEmployee = await this.ensureEmployeeForInvitation(invitation, {
+                    firstName,
+                    lastName,
+                    password,
+                })
                 invitation.status = 'accepted'
                 await invitation.save()
 

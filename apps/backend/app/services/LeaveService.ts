@@ -101,8 +101,15 @@ export default class LeaveService {
 
         // 2. Authorization Check:
         // - Is Manager of the employee?
-        // - or Is Admin / HR?
-        const isAdmin = approver.role?.roleName === 'Admin' || approver.role?.roleName === 'HR'
+        // - or Is Admin / HR / Super Admin / HR Manager?
+        const approverRoleName = String(approver.role?.roleName || '').trim().toLowerCase()
+        const isAdmin =
+            approver.role?.id === 1 ||
+            approver.role?.id === 2 ||
+            approver.role?.id === 3 ||
+            ['admin', 'hr', 'hr admin', 'hr manager', 'organization admin', 'super admin'].includes(approverRoleName) ||
+            approverRoleName.includes('admin') ||
+            approverRoleName.includes('hr manager')
         const isManager = leave.employee.managerId === approverId
 
         if (!isAdmin && !isManager) {

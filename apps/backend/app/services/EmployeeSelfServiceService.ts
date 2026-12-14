@@ -251,7 +251,7 @@ export default class EmployeeSelfServiceService {
       db.from('ess_requests').where('employee_id', employee.id).where('org_id', employee.orgId).orderBy('created_at', 'desc'),
       db.from('payroll').where('employee_id', employee.id).where('org_id', employee.orgId).orderBy([{ column: 'year', order: 'desc' }, { column: 'month', order: 'desc' }]),
       db.from('notifications').where('employee_id', employee.id).orderBy('created_at', 'desc').limit(8),
-      db.from('holidays').where('org_id', employee.orgId).where('date', '>=', today.toISODate()!).orderBy('date', 'asc').limit(6),
+      db.from('holidays').where('org_id', employee.orgId).where('holiday_date', '>=', today.toISODate()!).orderBy('holiday_date', 'asc').limit(6),
       db.from('documents').where('employee_id', employee.id).where('org_id', employee.orgId).orderBy('created_at', 'desc').limit(8),
     ])
 
@@ -268,7 +268,7 @@ export default class EmployeeSelfServiceService {
       upcomingHolidays: holidays.map((item) => ({
         id: Number(item.id),
         name: item.name,
-        date: item.date,
+        date: item.holiday_date ?? item.date,
         isOptional: Boolean(item.is_optional),
       })),
       recentNotifications: notifications.map((item) => ({
@@ -361,7 +361,7 @@ export default class EmployeeSelfServiceService {
     if (filters.employeeId) query.where('request.employee_id', Number(filters.employeeId))
     if (filters.fromDate) query.where('request.created_at', '>=', filters.fromDate)
     if (filters.toDate) query.where('request.created_at', '<=', `${filters.toDate} 23:59:59`)
-    if (filters.department) query.whereRaw('LOWER(department.name) like ?', [`%${String(filters.department).toLowerCase()}%`])
+    if (filters.department) query.whereRaw('LOWER(department.department_name) like ?', [`%${String(filters.department).toLowerCase()}%`])
     if (filters.search) {
       const term = `%${String(filters.search).toLowerCase()}%`
       query.where((builder: any) => {
@@ -446,13 +446,20 @@ export default class EmployeeSelfServiceService {
   async cancelRequest(employee: AuthEmployee, requestId: number) {
     const existing = await db.from('ess_requests').where('id', requestId).where('employee_id', employee.id).where('org_id', employee.orgId).first()
     if (!existing) throw new Exception('Request not found', { status: 404 })
-    if (existing.status !== 'pending') throw new Exception('Only pending requests can be cancelled', { status: 400 })
+    if (!['pending', 'sent_back', 'draft'].includes(String(existing.status))) {
+      throw new Exception('Only pending, sent back, or draft requests can be cancelled', { status: 400 })
+    }
 
     await db.from('ess_requests').where('id', requestId).update({
       status: 'cancelled',
       resolved_at: DateTime.now().toFormat('yyyy-MM-dd HH:mm:ss'),
       updated_at: DateTime.now().toFormat('yyyy-MM-dd HH:mm:ss'),
     })
+
+    const rows = await this.baseRequestQuery(employee.orgId)
+      .where('request.id', requestId)
+      .where('request.employee_id', employee.id)
+    return rows[0] ? this.mapRequestRow(rows[0]) : { id: requestId, status: 'cancelled' }
   }
 
   async getProfileAudit(employee: AuthEmployee) {

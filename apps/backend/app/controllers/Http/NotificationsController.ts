@@ -4,15 +4,27 @@ import { DateTime } from 'luxon'
 
 export default class NotificationsController {
     /**
-     * Get unread notifications for the logged-in employee
+     * Get notifications for the logged-in employee (supports page, limit, type, unread filters)
      */
-    async index({ auth, response }: HttpContext) {
+    async index({ auth, request, response }: HttpContext) {
         const employee = auth.user!
-        const notifications = await Notification.query()
+        const qs = request.qs()
+        const limit = Math.min(Math.max(Number(qs.limit ?? 20) || 20, 1), 100)
+        const page = Math.max(Number(qs.page ?? 1) || 1, 1)
+
+        const query = Notification.query()
             .where('employee_id', employee.id)
             .where('org_id', employee.orgId)
             .orderBy('created_at', 'desc')
-            .limit(20)
+
+        if (qs.type) {
+            query.where('type', String(qs.type).trim())
+        }
+        if (qs.unread === 'true' || qs.unread === '1') {
+            query.where('is_read', false)
+        }
+
+        const notifications = await query.offset((page - 1) * limit).limit(limit)
 
         return response.ok({
             status: 'success',

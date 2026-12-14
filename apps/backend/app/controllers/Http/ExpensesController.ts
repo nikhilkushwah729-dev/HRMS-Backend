@@ -62,9 +62,9 @@ export default class ExpensesController {
         
         // Get old expense data for audit
         const oldExpenses = await this.expenseService.list(employee.orgId)
-        const oldExpense = oldExpenses.find((e: any) => e.id === params.id)
+        const oldExpense = oldExpenses.find((e: any) => Number(e.id) === Number(params.id))
         
-        const expense = await this.expenseService.updateStatus(params.id, employee.orgId, status, employee.id, rejectionNote)
+        const expense = await this.expenseService.updateStatus(Number(params.id), employee.orgId, status, employee.id, rejectionNote)
         
         // Audit log for status change
         await this.auditLogService.log({

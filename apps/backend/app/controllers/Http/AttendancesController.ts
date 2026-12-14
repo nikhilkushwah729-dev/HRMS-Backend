@@ -142,13 +142,15 @@ export default class AttendancesController {
      */
     async history({ auth, request, response }: HttpContext) {
         const employee = auth.user!
-        let { startDate, endDate } = request.qs()
+        const qs = request.qs()
+        let startDate = (qs.startDate ?? qs.start_date) as string | undefined
+        let endDate = (qs.endDate ?? qs.end_date) as string | undefined
 
         // Default to current month if dates not provided
         if (!startDate || !endDate) {
             const now = DateTime.now()
-            startDate = startDate || now.startOf('month').toISODate()
-            endDate = endDate || now.endOf('month').toISODate()
+            startDate = startDate || now.startOf('month').toISODate()!
+            endDate = endDate || now.endOf('month').toISODate()!
         }
 
         const history = await this.attendanceService.getHistory(employee.id, employee.orgId, startDate, endDate)
@@ -426,14 +428,19 @@ export default class AttendancesController {
      */
     async getAll({ auth, request, response }: HttpContext) {
         const employee = auth.user!
-        const { startDate, endDate, employeeId, departmentId, status } = request.qs()
+        const qs = request.qs()
+        const startDate = (qs.startDate ?? qs.start_date) as string | undefined
+        const endDate = (qs.endDate ?? qs.end_date) as string | undefined
+        const rawEmployeeId = qs.employeeId ?? qs.employee_id
+        const rawDepartmentId = qs.departmentId ?? qs.department_id
+        const status = qs.status as string | undefined
 
         const records = await this.attendanceService.getAllAttendance(employee.orgId, {
-            startDate: startDate as string,
-            endDate: endDate as string,
-            employeeId: employeeId ? parseInt(employeeId as string) : undefined,
-            departmentId: departmentId ? parseInt(departmentId as string) : undefined,
-            status: status as string,
+            startDate,
+            endDate,
+            employeeId: rawEmployeeId ? parseInt(String(rawEmployeeId)) : undefined,
+            departmentId: rawDepartmentId ? parseInt(String(rawDepartmentId)) : undefined,
+            status,
         })
 
         return response.ok({

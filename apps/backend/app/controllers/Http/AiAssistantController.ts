@@ -548,7 +548,7 @@ Guidelines:
           `Navigate to **Self Service -> Leaves** in the sidebar and click **'Apply Leave'** to submit your request.`
       }
       // E. KIOSK & FACE ID
-      else if (match('kiosk', 'face id', 'face registration', 'face match', 'face recognition', 'camera punch', 'terminal', 'pin')) {
+      else if (match('kiosk', 'face id', 'face register', 'register face', 'face registration', 'face match', 'face recognition', 'face enroll', 'face scan', 'face punch', 'camera punch', 'terminal', 'pin')) {
         reply =
           `🏢 **Office Kiosk & Face ID Complete Guide:**\n\n` +
           `• **Your Face ID Status**: ${isFaceRegistered ? 'Registered & ACTIVE ✅' : 'Not Registered Yet ⚠️'}\n\n` +

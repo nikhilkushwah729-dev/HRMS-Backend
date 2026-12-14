@@ -1,10 +1,14 @@
 import { HttpContext } from '@adonisjs/core/http'
 import AuditLogService from '#services/AuditLogService'
+import AuthorizationService from '#services/AuthorizationService'
 import { inject } from '@adonisjs/core'
 
 @inject()
 export default class AuditLogsController {
-  constructor(protected auditLogService: AuditLogService) {}
+  constructor(
+    protected auditLogService: AuditLogService,
+    protected authorizationService: AuthorizationService = new AuthorizationService()
+  ) {}
 
   /**
    * Helper to check if user has access to audit logs and determine orgId scope
@@ -21,10 +25,18 @@ export default class AuditLogsController {
   /**
    * Helper to verify if user has permission to view audit logs
    */
-  private canAccessAuditLogs(user: any): boolean {
+  private async canAccessAuditLogs(user: any): Promise<boolean> {
     const roleId = Number(user.roleId ?? 0)
-    // Super Admin (1), Org Admin (2), HR Manager (3) have access
-    return [1, 2, 3].includes(roleId)
+    if ([1, 2, 3].includes(roleId)) {
+      return true
+    }
+
+    for (const key of ['audit_read', 'settings_read', 'rbac_manage']) {
+      if (await this.authorizationService.ensurePermission(user, key)) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -33,7 +45,7 @@ export default class AuditLogsController {
   async index({ auth, request, response }: HttpContext) {
     const user = auth.user!
 
-    if (!this.canAccessAuditLogs(user)) {
+    if (!(await this.canAccessAuditLogs(user))) {
       return response.forbidden({
         status: 'error',
         message: 'You do not have permission to access audit logs.',
@@ -99,7 +111,7 @@ export default class AuditLogsController {
   async show({ auth, params, response }: HttpContext) {
     const user = auth.user!
 
-    if (!this.canAccessAuditLogs(user)) {
+    if (!(await this.canAccessAuditLogs(user))) {
       return response.forbidden({
         status: 'error',
         message: 'You do not have permission to access audit logs.',
@@ -144,7 +156,7 @@ export default class AuditLogsController {
   async statistics({ auth, response }: HttpContext) {
     const user = auth.user!
 
-    if (!this.canAccessAuditLogs(user)) {
+    if (!(await this.canAccessAuditLogs(user))) {
       return response.forbidden({
         status: 'error',
         message: 'You do not have permission to view audit statistics.',
@@ -173,7 +185,7 @@ export default class AuditLogsController {
    */
   async getModules({ auth, response }: HttpContext) {
     const user = auth.user!
-    if (!this.canAccessAuditLogs(user)) {
+    if (!(await this.canAccessAuditLogs(user))) {
       return response.forbidden({ status: 'error', message: 'Forbidden' })
     }
 
@@ -199,7 +211,7 @@ export default class AuditLogsController {
    */
   async getActions({ auth, response }: HttpContext) {
     const user = auth.user!
-    if (!this.canAccessAuditLogs(user)) {
+    if (!(await this.canAccessAuditLogs(user))) {
       return response.forbidden({ status: 'error', message: 'Forbidden' })
     }
 
@@ -226,7 +238,7 @@ export default class AuditLogsController {
   async export({ auth, request, response }: HttpContext) {
     const user = auth.user!
 
-    if (!this.canAccessAuditLogs(user)) {
+    if (!(await this.canAccessAuditLogs(user))) {
       return response.forbidden({
         status: 'error',
         message: 'You do not have permission to export audit logs.',

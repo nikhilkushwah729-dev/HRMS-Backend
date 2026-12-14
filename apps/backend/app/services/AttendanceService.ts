@@ -292,7 +292,7 @@ export default class AttendanceService {
         // 1. Same-day attendance prevention
         const query = Attendance.query()
             .where('employee_id', employeeId)
-            .where('attendance_date', todayStr)
+            .whereRaw('DATE(attendance_date) = ?', [todayStr])
 
         if (data.shiftId) {
             query.where('shift_id', data.shiftId)
@@ -443,17 +443,19 @@ export default class AttendanceService {
         // Find active check-in: check today first, then yesterday for overnight shifts
         let attendance = await Attendance.query()
             .where('employee_id', employeeId)
-            .where('attendance_date', todayStr)
+            .whereRaw('DATE(attendance_date) = ?', [todayStr])
             .whereNull('check_out')
             .preload('shift')
+            .orderBy('id', 'desc')
             .first()
 
         if (!attendance) {
             attendance = await Attendance.query()
                 .where('employee_id', employeeId)
-                .where('attendance_date', yesterdayStr)
+                .whereRaw('DATE(attendance_date) = ?', [yesterdayStr])
                 .whereNull('check_out')
                 .preload('shift')
+                .orderBy('id', 'desc')
                 .first()
         }
 
@@ -519,6 +521,19 @@ export default class AttendanceService {
         return attendance
     }
 
+    private toIsoDateTimeString(value: any): string | null {
+        if (!value) return null
+        if (value instanceof DateTime) return value.toISO()
+        if (value instanceof Date) return DateTime.fromJSDate(value).toISO()
+        const str = String(value).trim()
+        if (!str) return null
+        const parsed = DateTime.fromISO(str)
+        if (parsed.isValid) return parsed.toISO()
+        const sqlParsed = DateTime.fromSQL(str)
+        if (sqlParsed.isValid) return sqlParsed.toISO()
+        return str
+    }
+
     /**
      * Get attendance history
      */
@@ -526,8 +541,15 @@ export default class AttendanceService {
         return await Attendance.query()
             .where('employee_id', employeeId)
             .where('org_id', orgId)
-            .whereBetween('attendance_date', [startDate, endDate])
+            .whereRaw('DATE(attendance_date) >= ? AND DATE(attendance_date) <= ?', [startDate, endDate])
+            .preload('employee', (q) => {
+                q.select('id', 'first_name', 'last_name', 'email', 'employee_code', 'avatar', 'department_id', 'designation_id')
+                q.preload('department')
+                q.preload('designation')
+            })
+            .preload('shift')
             .orderBy('attendance_date', 'desc')
+            .orderBy('id', 'desc')
     }
 
     /**
@@ -535,11 +557,12 @@ export default class AttendanceService {
      */
     async getTodayAttendance(employeeId: number) {
         const today = DateTime.now().toISODate()!
-        
+
         const attendance = await Attendance.query()
             .where('employee_id', employeeId)
-            .where('attendance_date', today)
+            .whereRaw('DATE(attendance_date) = ?', [today])
             .preload('shift')
+            .orderBy('id', 'desc')
             .first()
 
         if (!attendance) {
@@ -556,19 +579,21 @@ export default class AttendanceService {
         // Calculate work hours
         let totalWorkHours = 0
         let overtimeHours = 0
-        let breakTimeMinutes = Number(attendance.totalBreakMin || 0)
+        const breakTimeMinutes = Number(attendance.totalBreakMin || 0)
 
         if (attendance.checkIn) {
-            const checkInTime = attendance.checkIn instanceof DateTime
-                ? attendance.checkIn
-                : DateTime.fromISO(String(attendance.checkIn))
-            const checkOutTime = attendance.checkOut 
-                ? (attendance.checkOut instanceof DateTime ? attendance.checkOut : DateTime.fromISO(String(attendance.checkOut)))
-                : DateTime.now()
-            
-            const diff = checkOutTime.diff(checkInTime, ['hours', 'minutes']).toObject()
-            totalWorkHours = Math.max(0, parseFloat(((diff.hours || 0) + (diff.minutes || 0) / 60).toFixed(2)))
-            
+            const checkInIso = this.toIsoDateTimeString(attendance.checkIn)
+            const checkOutIso = this.toIsoDateTimeString(attendance.checkOut)
+            const checkInTime = checkInIso ? DateTime.fromISO(checkInIso) : DateTime.now()
+            const checkOutTime = checkOutIso ? DateTime.fromISO(checkOutIso) : DateTime.now()
+
+            if (checkInTime.isValid && checkOutTime.isValid) {
+                const diff = checkOutTime.diff(checkInTime, ['hours', 'minutes']).toObject()
+                totalWorkHours = Math.max(0, parseFloat(((diff.hours || 0) + (diff.minutes || 0) / 60).toFixed(2)))
+            } else if (attendance.workHours) {
+                totalWorkHours = Number(attendance.workHours) || 0
+            }
+
             // Calculate overtime (beyond 9 hours)
             if (totalWorkHours > 9) {
                 overtimeHours = parseFloat((totalWorkHours - 9).toFixed(2))
@@ -579,8 +604,13 @@ export default class AttendanceService {
             id: attendance.id,
             is_clocked_in: !!attendance.checkIn,
             is_clocked_out: !!attendance.checkOut,
-            check_in: attendance.checkIn?.toISO(),
-            check_out: attendance.checkOut?.toISO(),
+            check_in: this.toIsoDateTimeString(attendance.checkIn),
+            check_out: this.toIsoDateTimeString(attendance.checkOut),
+            status: attendance.status,
+            is_late: Boolean(attendance.isLate),
+            is_half_day: Boolean(attendance.isHalfDay),
+            source: attendance.source,
+            selfie_url: attendance.selfieUrl,
             current_status: attendance.breakStart && !attendance.breakEnd
                 ? 'on_break'
                 : attendance.checkIn && !attendance.checkOut
@@ -778,8 +808,16 @@ export default class AttendanceService {
         return await Attendance.query()
             .where('employee_id', employeeId)
             .where('org_id', orgId)
-            .where('attendance_date', '>=', startDate.toISODate()!)
-            .where('attendance_date', '<=', endDate.toISODate()!)
+            .whereRaw('DATE(attendance_date) >= ? AND DATE(attendance_date) <= ?', [
+                startDate.toISODate()!,
+                endDate.toISODate()!,
+            ])
+            .preload('employee', (q) => {
+                q.select('id', 'first_name', 'last_name', 'email', 'employee_code', 'avatar', 'department_id', 'designation_id')
+                q.preload('department')
+                q.preload('designation')
+            })
+            .preload('shift')
             .orderBy('attendance_date', 'asc')
     }
 
@@ -1086,22 +1124,32 @@ export default class AttendanceService {
     }) {
         let query = Attendance.query()
             .where('org_id', orgId)
-            .preload('employee')
+            .preload('employee', (q) => {
+                q.select('id', 'first_name', 'last_name', 'email', 'employee_code', 'avatar', 'department_id', 'designation_id')
+                q.preload('department')
+                q.preload('designation')
+            })
+            .preload('shift')
 
         if (filters.startDate) {
-            query = query.where('attendance_date', '>=', filters.startDate)
+            query = query.whereRaw('DATE(attendance_date) >= ?', [filters.startDate])
         }
         if (filters.endDate) {
-            query = query.where('attendance_date', '<=', filters.endDate)
+            query = query.whereRaw('DATE(attendance_date) <= ?', [filters.endDate])
         }
         if (filters.employeeId) {
             query = query.where('employee_id', filters.employeeId)
+        }
+        if (filters.departmentId) {
+            query = query.whereHas('employee', (empQuery) => {
+                empQuery.where('department_id', filters.departmentId!)
+            })
         }
         if (filters.status) {
             query = query.where('status', filters.status)
         }
 
-        return await query.orderBy('attendance_date', 'desc').limit(500)
+        return await query.orderBy('attendance_date', 'desc').orderBy('id', 'desc').limit(500)
     }
 
     /**
@@ -1112,10 +1160,13 @@ export default class AttendanceService {
 
         return await Attendance.query()
             .where('org_id', orgId)
-            .where('attendance_date', today)
+            .whereRaw('DATE(attendance_date) = ?', [today])
             .preload('employee', (query) => {
-                query.select('id', 'first_name', 'last_name', 'email', 'department_id')
+                query.select('id', 'first_name', 'last_name', 'email', 'employee_code', 'avatar', 'department_id', 'designation_id')
+                query.preload('department')
+                query.preload('designation')
             })
+            .preload('shift')
             .orderBy('check_in', 'asc')
     }
 
