@@ -498,6 +498,52 @@ test.group('Attendance Module Final Verification', (group) => {
     }
   })
 
+  test('getTodayAttendance and getStats compute overtime_hours and undertime_hours accurately', async ({ assert }) => {
+    const { tenantB } = await setupTestTenants()
+    const todayIso = DateTime.now().toISODate()!
+    const dayAgoIso = DateTime.now().minus({ days: 1 }).toISODate()!
+
+    await Attendance.query()
+      .where('employee_id', tenantB.admin.id)
+      .whereIn('attendance_date', [todayIso, dayAgoIso])
+      .delete()
+
+    // Completed shift yesterday with 10.5h (1.5h overtime vs 9h expected)
+    await Attendance.create({
+      employeeId: tenantB.admin.id,
+      orgId: tenantB.org.id,
+      attendanceDate: DateTime.fromISO(dayAgoIso),
+      checkIn: DateTime.fromISO(`${dayAgoIso}T08:30:00`),
+      checkOut: DateTime.fromISO(`${dayAgoIso}T19:00:00`),
+      workHours: 10.5,
+      netWorkHours: 10.5,
+      isOvertime: true,
+      status: 'present',
+      source: 'web',
+    })
+
+    // Completed shift today with 7.25h (1.75h undertime vs 9h expected)
+    await Attendance.create({
+      employeeId: tenantB.admin.id,
+      orgId: tenantB.org.id,
+      attendanceDate: DateTime.fromISO(todayIso),
+      checkIn: DateTime.fromISO(`${todayIso}T09:00:00`),
+      checkOut: DateTime.fromISO(`${todayIso}T16:15:00`),
+      workHours: 7.25,
+      netWorkHours: 7.25,
+      status: 'present',
+      source: 'web',
+    })
+
+    const today = await attendanceService.getTodayAttendance(tenantB.admin.id)
+    assert.equal(today.overtime_hours, 0)
+    assert.equal(today.undertime_hours, 1.75)
+
+    const stats = await attendanceService.getStats(tenantB.admin.id, tenantB.org.id, 'month')
+    assert.equal(stats.overtime_hours, 1.5)
+    assert.equal(stats.undertime_hours, 1.75)
+  })
+
   test('Face recognition rejects unauthorized registration, cross-employee spoofing, and invalid vectors', async ({ assert }) => {
     const { tenantA } = await setupTestTenants()
     const faceController = new FaceRecognitionController(attendanceService)

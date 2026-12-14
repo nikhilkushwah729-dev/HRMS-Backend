@@ -568,6 +568,14 @@ export default class AttendanceService {
     /**
      * Get today's attendance for an employee
      */
+    private resolveExpectedHours(shift?: { startTime?: string | null; endTime?: string | null } | null): number {
+        if (shift?.startTime && shift?.endTime) {
+            const hours = this.calculateWorkingHours(shift.startTime, shift.endTime)
+            if (hours > 0) return hours
+        }
+        return 9
+    }
+
     async getTodayAttendance(employeeId: number) {
         const today = DateTime.now().toISODate()!
 
@@ -585,14 +593,19 @@ export default class AttendanceService {
                 current_status: 'offline',
                 break_time_minutes: 0,
                 total_work_hours: 0,
-                overtime_hours: 0
+                net_work_hours: 0,
+                expected_hours: 9,
+                overtime_hours: 0,
+                undertime_hours: 0
             }
         }
 
         // Calculate work hours
         let totalWorkHours = 0
         let overtimeHours = 0
+        let undertimeHours = 0
         const breakTimeMinutes = Number(attendance.totalBreakMin || 0)
+        const expectedHours = this.resolveExpectedHours(attendance.shift)
 
         if (attendance.checkIn) {
             const checkInIso = this.toIsoDateTimeString(attendance.checkIn)
@@ -607,11 +620,14 @@ export default class AttendanceService {
                 totalWorkHours = Number(attendance.workHours) || 0
             }
 
-            // Calculate overtime (beyond 9 hours)
-            if (totalWorkHours > 9) {
-                overtimeHours = parseFloat((totalWorkHours - 9).toFixed(2))
+            if (totalWorkHours > expectedHours) {
+                overtimeHours = parseFloat((totalWorkHours - expectedHours).toFixed(2))
+            } else if (attendance.checkOut && totalWorkHours < expectedHours) {
+                undertimeHours = parseFloat((expectedHours - totalWorkHours).toFixed(2))
             }
         }
+
+        const netWorkHours = Math.max(0, parseFloat((totalWorkHours - breakTimeMinutes / 60).toFixed(2)))
 
         return {
             id: attendance.id,
@@ -631,7 +647,10 @@ export default class AttendanceService {
                   : 'offline',
             break_time_minutes: breakTimeMinutes,
             total_work_hours: totalWorkHours,
+            net_work_hours: netWorkHours,
+            expected_hours: expectedHours,
             overtime_hours: overtimeHours,
+            undertime_hours: undertimeHours,
             shift: attendance.shift ? {
                 id: attendance.shift.id,
                 name: attendance.shift.name,
@@ -750,6 +769,7 @@ export default class AttendanceService {
             .where('employee_id', employeeId)
             .where('org_id', orgId)
             .where('attendance_date', '>=', startDate.toISODate()!)
+            .preload('shift')
             .exec()
 
         const stats = {
@@ -763,10 +783,13 @@ export default class AttendanceService {
             total_work_hours: 0,
             average_arrival_time: '09:00',
             punctuality_percentage: 0,
-            overtime_hours: 0
+            overtime_hours: 0,
+            undertime_hours: 0
         }
 
         let totalOnTime = 0
+        let arrivalMinutesSum = 0
+        let arrivalCount = 0
 
         for (const record of records) {
             switch (record.status) {
@@ -795,13 +818,52 @@ export default class AttendanceService {
                     break
             }
 
-            if (record.workHours) {
-                stats.total_work_hours += record.workHours
+            if (record.checkIn) {
+                const checkInDt = record.checkIn instanceof DateTime
+                    ? record.checkIn
+                    : DateTime.fromISO(String(record.checkIn))
+                if (checkInDt.isValid) {
+                    arrivalMinutesSum += checkInDt.hour * 60 + checkInDt.minute
+                    arrivalCount++
+                }
             }
-            if (record.isOvertime) {
-                stats.overtime_hours += (record.workHours || 0) - 9
+
+            let recordHours = Number(record.workHours || 0)
+            if (recordHours <= 0 && record.checkIn && record.checkOut) {
+                const checkInDt = record.checkIn instanceof DateTime
+                    ? record.checkIn
+                    : DateTime.fromISO(String(record.checkIn))
+                const checkOutDt = record.checkOut instanceof DateTime
+                    ? record.checkOut
+                    : DateTime.fromISO(String(record.checkOut))
+                if (checkInDt.isValid && checkOutDt.isValid) {
+                    const diff = checkOutDt.diff(checkInDt, ['hours', 'minutes']).toObject()
+                    recordHours = Math.max(0, (diff.hours || 0) + (diff.minutes || 0) / 60)
+                }
+            }
+
+            if (recordHours > 0) {
+                stats.total_work_hours += recordHours
+            }
+
+            const expectedHours = this.resolveExpectedHours(record.shift)
+            if (recordHours > expectedHours) {
+                stats.overtime_hours += recordHours - expectedHours
+            } else if (record.checkOut && recordHours > 0 && recordHours < expectedHours) {
+                stats.undertime_hours += expectedHours - recordHours
             }
         }
+
+        if (arrivalCount > 0) {
+            const avgMins = Math.round(arrivalMinutesSum / arrivalCount)
+            const h = Math.floor(avgMins / 60)
+            const m = avgMins % 60
+            stats.average_arrival_time = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+        }
+
+        stats.total_work_hours = parseFloat(stats.total_work_hours.toFixed(2))
+        stats.overtime_hours = parseFloat(stats.overtime_hours.toFixed(2))
+        stats.undertime_hours = parseFloat(stats.undertime_hours.toFixed(2))
 
         const totalDays = stats.total_present + stats.total_late + stats.total_half_day
         if (totalDays > 0) {
