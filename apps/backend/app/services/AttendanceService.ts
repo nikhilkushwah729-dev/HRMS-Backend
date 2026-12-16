@@ -12,6 +12,63 @@ export default class AttendanceService {
     private static isPayrollTableEnsured = false
     private static isEmployeeShiftsTableEnsured = false
     private static isShiftsTableEnsured = false
+    private static isPhotoColumnsEnsured = false
+
+    public static async ensureAttendancePhotoColumns(): Promise<boolean> {
+        if (AttendanceService.isPhotoColumnsEnsured) return true
+        try {
+            const schema = db.connection().schema
+            const hasTable = await schema.hasTable('attendances')
+            if (!hasTable) return false
+
+            let hasIn = await schema.hasColumn('attendances', 'check_in_photo').catch(() => false)
+            let hasOut = await schema.hasColumn('attendances', 'check_out_photo').catch(() => false)
+
+            if (!hasIn) {
+                try {
+                    await schema.alterTable('attendances', (table) => {
+                        table.string('check_in_photo', 500).nullable()
+                    })
+                } catch {
+                    try {
+                        await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_in_photo VARCHAR(500) NULL;')
+                    } catch {}
+                }
+                hasIn = await schema.hasColumn('attendances', 'check_in_photo').catch(() => false)
+            }
+
+            if (!hasOut) {
+                try {
+                    await schema.alterTable('attendances', (table) => {
+                        table.string('check_out_photo', 500).nullable()
+                    })
+                } catch {
+                    try {
+                        await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_out_photo VARCHAR(500) NULL;')
+                    } catch {}
+                }
+                hasOut = await schema.hasColumn('attendances', 'check_out_photo').catch(() => false)
+            }
+
+            if (hasIn && hasOut) {
+                try {
+                    await db.rawQuery(
+                        'UPDATE attendances SET check_in_photo = selfie_url WHERE selfie_url IS NOT NULL AND check_in_photo IS NULL AND check_out IS NULL'
+                    )
+                    await db.rawQuery(
+                        'UPDATE attendances SET check_out_photo = selfie_url WHERE selfie_url IS NOT NULL AND check_out_photo IS NULL AND check_out IS NOT NULL'
+                    )
+                } catch {}
+                AttendanceService.isPhotoColumnsEnsured = true
+                return true
+            }
+
+            return false
+        } catch (error) {
+            console.warn('[AttendanceService] ensureAttendancePhotoColumns warning:', error)
+            return false
+        }
+    }
 
     public static async ensureShiftsTable() {
         if (AttendanceService.isShiftsTableEnsured) return
@@ -420,7 +477,10 @@ export default class AttendanceService {
         } = data
 
         const resolvedInPhoto = checkInPhoto || check_in_photo || rest.selfieUrl || null
-        const hasPhotoCols = await this.hasSeparatePhotoColumns()
+        const hasPhotoCols = await AttendanceService.ensureAttendancePhotoColumns()
+        const resolvedDeviceInfo = !hasPhotoCols && resolvedInPhoto
+            ? this.mergePhotosIntoDeviceInfo(deviceInfo, { checkInPhoto: resolvedInPhoto })
+            : deviceInfo
 
         try {
             return await Attendance.create({
@@ -429,7 +489,7 @@ export default class AttendanceService {
                 ...(hasPhotoCols && resolvedInPhoto ? { checkInPhoto: resolvedInPhoto } : {}),
                 checkInLat: latitude,
                 checkInLng: longitude,
-                deviceInfo,
+                deviceInfo: resolvedDeviceInfo,
                 employeeId,
                 orgId,
                 shiftId: shiftIdToSave,
@@ -530,7 +590,8 @@ export default class AttendanceService {
 
         if (data.source) attendance.source = data.source
         const outPhoto = data.checkOutPhoto || data.check_out_photo || data.selfieUrl || null
-        if (await this.hasSeparatePhotoColumns()) {
+        const hasPhotoCols = await AttendanceService.ensureAttendancePhotoColumns()
+        if (hasPhotoCols) {
             if (!attendance.checkInPhoto && attendance.selfieUrl) {
                 attendance.checkInPhoto = attendance.selfieUrl
             }
@@ -538,9 +599,16 @@ export default class AttendanceService {
                 attendance.checkOutPhoto = outPhoto
             }
         }
-        if (outPhoto) attendance.selfieUrl = outPhoto
         if (data.biometricRef) attendance.biometricRef = data.biometricRef
         if (data.deviceInfo) attendance.deviceInfo = data.deviceInfo
+        if (!hasPhotoCols) {
+            const preservedIn = attendance.checkInPhoto || attendance.selfieUrl || undefined
+            attendance.deviceInfo = this.mergePhotosIntoDeviceInfo(attendance.deviceInfo, {
+                ...(preservedIn ? { checkInPhoto: preservedIn } : {}),
+                ...(outPhoto ? { checkOutPhoto: outPhoto } : {}),
+            })
+        }
+        if (outPhoto) attendance.selfieUrl = outPhoto
 
         await attendance.save()
         if (!Attendance.persistsWorkHours() && attendance.checkIn) {
@@ -550,17 +618,28 @@ export default class AttendanceService {
         return attendance
     }
 
-    private async hasSeparatePhotoColumns(): Promise<boolean> {
-        try {
-            const schema = db.connection().schema
-            const [hasIn, hasOut] = await Promise.all([
-                schema.hasColumn('attendances', 'check_in_photo'),
-                schema.hasColumn('attendances', 'check_out_photo'),
-            ])
-            return hasIn && hasOut
-        } catch {
-            return false
+    private mergePhotosIntoDeviceInfo(
+        existing: string | null | undefined,
+        photos: { checkInPhoto?: string; checkOutPhoto?: string }
+    ): string {
+        let base: Record<string, any> = {}
+        if (existing) {
+            try {
+                const parsed = typeof existing === 'string' ? JSON.parse(existing) : existing
+                if (parsed && typeof parsed === 'object') {
+                    base = parsed
+                } else {
+                    base = { raw: String(existing) }
+                }
+            } catch {
+                base = { raw: String(existing) }
+            }
         }
+        return JSON.stringify({
+            ...base,
+            ...(photos.checkInPhoto && !base.checkInPhoto ? { checkInPhoto: photos.checkInPhoto } : {}),
+            ...(photos.checkOutPhoto ? { checkOutPhoto: photos.checkOutPhoto } : {}),
+        })
     }
 
     private toIsoDateTimeString(value: any): string | null {
@@ -580,6 +659,7 @@ export default class AttendanceService {
      * Get attendance history
      */
     async getHistory(employeeId: number, orgId: number, startDate: string, endDate: string) {
+        await AttendanceService.ensureAttendancePhotoColumns()
         return await Attendance.query()
             .where('employee_id', employeeId)
             .where('org_id', orgId)
@@ -606,6 +686,7 @@ export default class AttendanceService {
     }
 
     async getTodayAttendance(employeeId: number) {
+        await AttendanceService.ensureAttendancePhotoColumns()
         const today = DateTime.now().toISODate()!
 
         const attendance = await Attendance.query()
@@ -1251,6 +1332,7 @@ export default class AttendanceService {
         departmentId?: number,
         status?: string
     }) {
+        await AttendanceService.ensureAttendancePhotoColumns()
         let query = Attendance.query()
             .where('org_id', orgId)
             .preload('employee', (q) => {
@@ -1285,6 +1367,7 @@ export default class AttendanceService {
      * Get today's all attendance (admin)
      */
     async getTodayAllAttendance(orgId: number) {
+        await AttendanceService.ensureAttendancePhotoColumns()
         const today = DateTime.now().toISODate()!
 
         return await Attendance.query()
