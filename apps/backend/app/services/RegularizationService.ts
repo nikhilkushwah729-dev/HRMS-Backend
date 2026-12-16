@@ -5,6 +5,25 @@ import { DateTime } from 'luxon'
 import { Exception } from '@adonisjs/core/exceptions'
 
 export default class RegularizationService {
+    private async isPayrollLockedForPeriod(orgId: number, employeeId: number, month: number, year: number): Promise<boolean> {
+        try {
+            const lockedRecord = await Payroll.query()
+                .where('org_id', orgId)
+                .where('month', month)
+                .where('year', year)
+                .where((q) => {
+                    q.where('employee_id', employeeId).orWhere('is_locked', true)
+                })
+                .where((q) => {
+                    q.where('is_locked', true).orWhereIn('status', ['processed', 'paid'])
+                })
+                .first()
+            return !!lockedRecord
+        } catch {
+            return false
+        }
+    }
+
     /**
      * Submit a regularization request
      */
@@ -20,24 +39,7 @@ export default class RegularizationService {
         }
 
         // Attendance locking: prevent changes if payroll has been processed or paid for this month
-        let isPayrollLocked = false
-        try {
-            const lockedRecord = await Payroll.query()
-                .where('org_id', orgId)
-                .where('month', date.month)
-                .where('year', date.year)
-                .where((q) => {
-                    q.where('employee_id', employeeId).orWhere('is_locked', true)
-                })
-                .where((q) => {
-                    q.where('is_locked', true).orWhereIn('status', ['processed', 'paid'])
-                })
-                .first()
-            isPayrollLocked = !!lockedRecord
-        } catch {
-            isPayrollLocked = false
-        }
-
+        const isPayrollLocked = await this.isPayrollLockedForPeriod(orgId, employeeId, date.month, date.year)
         if (isPayrollLocked) {
             throw new Exception('Attendance for this period is locked because payroll has already been processed or paid', { status: 400 })
         }
@@ -73,6 +75,49 @@ export default class RegularizationService {
     }
 
     /**
+     * Employee withdraws a pending attendance/regularization request
+     */
+    async withdrawRequest(requestId: number, employeeId: number, orgId: number, reason?: string) {
+        const request = await AttendanceRegularization.query()
+            .where('id', requestId)
+            .where('org_id', orgId)
+            .first()
+
+        if (!request) {
+            throw new Exception('Attendance request not found in your organization', { status: 404 })
+        }
+
+        if (request.employeeId !== employeeId) {
+            throw new Exception('You can only withdraw your own attendance request', { status: 403 })
+        }
+
+        if (request.status !== 'pending') {
+            throw new Exception(`Only pending attendance requests can be withdrawn (current status: ${request.status})`, { status: 400 })
+        }
+
+        const regMonth = request.regularizationDate instanceof DateTime
+            ? request.regularizationDate.month
+            : DateTime.fromISO(String(request.regularizationDate)).month
+        const regYear = request.regularizationDate instanceof DateTime
+            ? request.regularizationDate.year
+            : DateTime.fromISO(String(request.regularizationDate)).year
+
+        const isPayrollLocked = await this.isPayrollLockedForPeriod(orgId, request.employeeId, regMonth, regYear)
+        if (isPayrollLocked) {
+            throw new Exception('Cannot withdraw request: attendance for this period is locked because payroll has already been processed or paid', { status: 400 })
+        }
+
+        request.status = 'withdrawn'
+        request.rejectionReason = reason?.trim() || 'Withdrawn by employee'
+        request.approvedBy = null
+        request.approvedAt = null
+
+        await request.save()
+        await request.load('employee')
+        return request
+    }
+
+    /**
      * Approve/Reject a request with strict tenant isolation and full attendance synchronization
      */
     async processRequest(requestId: number, adminId: number, orgId: number, status: 'approved' | 'rejected', notes?: string) {
@@ -85,6 +130,10 @@ export default class RegularizationService {
             throw new Exception('Regularization request not found in your organization', { status: 404 })
         }
 
+        if (request.status !== 'pending') {
+            throw new Exception(`Only pending regularization requests can be processed (current status: ${request.status})`, { status: 400 })
+        }
+
         // Attendance locking: ensure approval cannot alter attendance if payroll has already been locked/processed
         const regMonth = request.regularizationDate instanceof DateTime
             ? request.regularizationDate.month
@@ -93,24 +142,7 @@ export default class RegularizationService {
             ? request.regularizationDate.year
             : DateTime.fromISO(String(request.regularizationDate)).year
 
-        let isPayrollLocked = false
-        try {
-            const lockedRecord = await Payroll.query()
-                .where('org_id', orgId)
-                .where('month', regMonth)
-                .where('year', regYear)
-                .where((q) => {
-                    q.where('employee_id', request.employeeId).orWhere('is_locked', true)
-                })
-                .where((q) => {
-                    q.where('is_locked', true).orWhereIn('status', ['processed', 'paid'])
-                })
-                .first()
-            isPayrollLocked = !!lockedRecord
-        } catch {
-            isPayrollLocked = false
-        }
-
+        const isPayrollLocked = await this.isPayrollLockedForPeriod(orgId, request.employeeId, regMonth, regYear)
         if (isPayrollLocked) {
             throw new Exception('Cannot process regularization: attendance for this period is locked because payroll has already been processed or paid', { status: 400 })
         }

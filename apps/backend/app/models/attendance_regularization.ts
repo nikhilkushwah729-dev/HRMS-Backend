@@ -34,7 +34,7 @@ export default class AttendanceRegularization extends BaseModel {
     declare reason: string
 
     @column()
-    declare status: 'pending' | 'approved' | 'rejected'
+    declare status: 'pending' | 'approved' | 'rejected' | 'withdrawn'
 
     @column({ columnName: 'admin_notes' })
     declare adminNotes: string | null

@@ -138,4 +138,38 @@ export default class RegularizationsController {
             data: result
         })
     }
+
+    static withdrawValidator = vine.compile(
+        vine.object({
+            reason: vine.string().trim().maxLength(500).optional()
+        })
+    )
+
+    /**
+     * Employee withdraws their own pending attendance regularization request
+     */
+    async withdraw({ auth, params, request, response }: HttpContext) {
+        const employee = auth.user!
+        const data = await request.validateUsing(RegularizationsController.withdrawValidator)
+        const requestId = Number(params.id)
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+            return response.badRequest({
+                status: 'error',
+                message: 'Valid request ID is required'
+            })
+        }
+
+        const result = await this.regularizationService.withdrawRequest(
+            requestId,
+            employee.id,
+            employee.orgId,
+            data.reason
+        )
+
+        return response.ok({
+            status: 'success',
+            message: 'Attendance request withdrawn successfully',
+            data: result
+        })
+    }
 }

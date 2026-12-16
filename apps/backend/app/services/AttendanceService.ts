@@ -932,10 +932,33 @@ export default class AttendanceService {
             check_out: r.check_out,
             reason: r.reason,
             status: r.status,
+            rejection_reason: r.rejection_reason ?? null,
             approved_by: r.approved_by,
             approved_at: r.approved_at,
             created_at: r.created_at
         }))
+    }
+
+    /**
+     * Withdraw a pending manual attendance request
+     */
+    async withdrawManualRequest(requestId: number, employeeId: number, orgId: number, reason?: string) {
+        const regService = new RegularizationService()
+        const updated = await regService.withdrawRequest(requestId, employeeId, orgId, reason)
+
+        return {
+            id: updated.id,
+            employee_id: updated.employeeId,
+            date: updated.regularizationDate?.toISODate?.() || String(updated.regularizationDate),
+            check_in: updated.checkIn,
+            check_out: updated.checkOut,
+            reason: updated.reason,
+            status: updated.status,
+            rejection_reason: updated.rejectionReason ?? null,
+            approved_by: updated.approvedBy,
+            approved_at: updated.approvedAt,
+            created_at: updated.createdAt,
+        }
     }
 
     /**

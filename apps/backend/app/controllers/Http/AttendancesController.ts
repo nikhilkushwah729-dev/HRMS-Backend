@@ -301,6 +301,36 @@ export default class AttendancesController {
     }
 
     /**
+     * Withdraw a pending manual attendance request (self-service)
+     */
+    async withdrawManual({ auth, params, request, response }: HttpContext) {
+        const employee = auth.user!
+        const rawId = params.id ?? request.input('request_id') ?? request.input('requestId')
+        const requestId = Number(rawId)
+
+        if (!Number.isInteger(requestId) || requestId <= 0) {
+            return response.badRequest({
+                status: 'error',
+                message: 'Valid manual request ID is required',
+            })
+        }
+
+        const reason = request.input('reason') ? String(request.input('reason')) : undefined
+        const result = await this.attendanceService.withdrawManualRequest(
+            requestId,
+            employee.id,
+            employee.orgId,
+            reason
+        )
+
+        return response.ok({
+            status: 'success',
+            message: 'Manual attendance request withdrawn successfully',
+            data: result,
+        })
+    }
+
+    /**
      * Request overtime
      */
     async requestOvertime({ auth, request, response }: HttpContext) {

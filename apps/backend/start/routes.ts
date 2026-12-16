@@ -264,6 +264,8 @@ router.group(() => {
   router.post('manual/request', [AttendancesController, 'requestManual'])
   router.get('manual/requests', [AttendancesController, 'getManualRequests'])
   router.post('manual/process', [AttendancesController, 'processManual'])
+  router.post('manual/withdraw', [AttendancesController, 'withdrawManual']).as('attendance.manualWithdraw')
+  router.post('manual/:id/withdraw', [AttendancesController, 'withdrawManual']).as('attendance.manualWithdrawById')
 
   // Overtime
   router.post('overtime/request', [AttendancesController, 'requestOvertime'])
@@ -294,6 +296,8 @@ const RegularizationsController = () => import('#controllers/Http/Regularization
 router.group(() => {
   router.get('/', [RegularizationsController, 'index'])
   router.post('/', [RegularizationsController, 'store'])
+  router.post('/:id/withdraw', [RegularizationsController, 'withdraw']).as('regularizations.withdrawPost')
+  router.patch('/:id/withdraw', [RegularizationsController, 'withdraw']).as('regularizations.withdrawPatch')
   router.put('/:id', [RegularizationsController, 'update'])
   router.put('/:id/status', [RegularizationsController, 'update']).as('regularizations.updateStatus')
 }).prefix('api/regularizations').use(middleware.auth()).use(middleware.tenant()).use(middleware.subscription({ module: 'Attendance' }))
