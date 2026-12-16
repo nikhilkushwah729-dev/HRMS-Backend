@@ -306,6 +306,7 @@ router.group(() => {
   router.post('update', [TrackingController, 'update'])
   router.get('history', [TrackingController, 'history'])
   router.get('current', [TrackingController, 'current'])
+  router.get('team', [TrackingController, 'team'])
 }).prefix('api/tracking').use(middleware.auth()).use(middleware.tenant()).use(middleware.subscription({ module: 'employeetracking' }))
 
 /**

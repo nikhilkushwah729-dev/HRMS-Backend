@@ -22,7 +22,22 @@ export default class EmployeeLocation extends BaseModel {
     @column()
     declare longitude: number
 
-    @column.dateTime({ autoCreate: true })
+    @column()
+    declare accuracy: number | null
+
+    @column()
+    declare speed: number | null
+
+    @column()
+    declare address: string | null
+
+    @column()
+    declare source: string
+
+    @column({ columnName: 'activity_status' })
+    declare activityStatus: string
+
+    @column.dateTime({ columnName: 'captured_at', autoCreate: true })
     declare capturedAt: DateTime
 
     // Relationships
