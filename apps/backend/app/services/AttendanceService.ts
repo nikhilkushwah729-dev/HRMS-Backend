@@ -414,12 +414,19 @@ export default class AttendanceService {
             shiftId,
             workHours: _ignoredWorkHours,
             work_hours: _ignoredWorkHoursSnake,
+            checkInPhoto,
+            check_in_photo,
             ...rest
         } = data
+
+        const resolvedInPhoto = checkInPhoto || check_in_photo || rest.selfieUrl || null
+        const hasPhotoCols = await this.hasSeparatePhotoColumns()
 
         try {
             return await Attendance.create({
                 ...rest,
+                ...(resolvedInPhoto ? { selfieUrl: resolvedInPhoto } : {}),
+                ...(hasPhotoCols && resolvedInPhoto ? { checkInPhoto: resolvedInPhoto } : {}),
                 checkInLat: latitude,
                 checkInLng: longitude,
                 deviceInfo,
@@ -522,7 +529,16 @@ export default class AttendanceService {
         attendance.checkOutLng = data.longitude
 
         if (data.source) attendance.source = data.source
-        if (data.selfieUrl) attendance.selfieUrl = data.selfieUrl
+        const outPhoto = data.checkOutPhoto || data.check_out_photo || data.selfieUrl || null
+        if (await this.hasSeparatePhotoColumns()) {
+            if (!attendance.checkInPhoto && attendance.selfieUrl) {
+                attendance.checkInPhoto = attendance.selfieUrl
+            }
+            if (outPhoto) {
+                attendance.checkOutPhoto = outPhoto
+            }
+        }
+        if (outPhoto) attendance.selfieUrl = outPhoto
         if (data.biometricRef) attendance.biometricRef = data.biometricRef
         if (data.deviceInfo) attendance.deviceInfo = data.deviceInfo
 
@@ -532,6 +548,19 @@ export default class AttendanceService {
             attendance.$original.workHours = computedWorkHours
         }
         return attendance
+    }
+
+    private async hasSeparatePhotoColumns(): Promise<boolean> {
+        try {
+            const schema = db.connection().schema
+            const [hasIn, hasOut] = await Promise.all([
+                schema.hasColumn('attendances', 'check_in_photo'),
+                schema.hasColumn('attendances', 'check_out_photo'),
+            ])
+            return hasIn && hasOut
+        } catch {
+            return false
+        }
     }
 
     private toIsoDateTimeString(value: any): string | null {
@@ -640,6 +669,8 @@ export default class AttendanceService {
             is_half_day: Boolean(attendance.isHalfDay),
             source: attendance.source,
             selfie_url: attendance.selfieUrl,
+            check_in_photo: attendance.checkInPhoto ?? attendance.selfieUrl ?? null,
+            check_out_photo: attendance.checkOutPhoto ?? null,
             current_status: attendance.breakStart && !attendance.breakEnd
                 ? 'on_break'
                 : attendance.checkIn && !attendance.checkOut

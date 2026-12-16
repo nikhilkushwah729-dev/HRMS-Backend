@@ -796,6 +796,41 @@ test.group('Attendance Module Final Verification', (group) => {
     assert.equal(recordCustomType.type, 'remote_site_visit')
     assert.equal(recordCustomType.reason, 'Client client-side inspection at Mumbai data center')
   })
+
+  test('Check-in and check-out preserve both checkInPhoto and checkOutPhoto separately', async ({ assert }) => {
+    const { tenantA } = await setupTestTenants()
+    const today = DateTime.now().toISODate()!
+
+    await Attendance.query()
+      .where('employee_id', tenantA.employee.id)
+      .whereRaw('DATE(attendance_date) = ?', [today])
+      .delete()
+
+    const checkedIn = await attendanceService.checkIn(tenantA.employee.id, tenantA.org.id, {
+      source: 'camera',
+      latitude: 26.2183,
+      longitude: 78.1828,
+      selfieUrl: 'https://res.cloudinary.com/demo/image/upload/in-photo.jpg',
+    })
+
+    assert.equal(checkedIn.checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/in-photo.jpg')
+    assert.isNull(checkedIn.checkOutPhoto ?? null)
+
+    const checkedOut = await attendanceService.checkOut(tenantA.employee.id, {
+      source: 'camera',
+      latitude: 26.2184,
+      longitude: 78.1829,
+      selfieUrl: 'https://res.cloudinary.com/demo/image/upload/out-photo.jpg',
+    })
+
+    assert.equal(checkedOut.checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/in-photo.jpg')
+    assert.equal(checkedOut.checkOutPhoto, 'https://res.cloudinary.com/demo/image/upload/out-photo.jpg')
+
+    const history = await attendanceService.getHistory(tenantA.employee.id, tenantA.org.id, today, today)
+    assert.equal(history.length, 1)
+    assert.equal(history[0].checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/in-photo.jpg')
+    assert.equal(history[0].checkOutPhoto, 'https://res.cloudinary.com/demo/image/upload/out-photo.jpg')
+  })
 })
 
 

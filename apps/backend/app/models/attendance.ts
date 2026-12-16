@@ -59,6 +59,12 @@ export default class Attendance extends BaseModel {
     @column()
     declare selfieUrl: string | null
 
+    @column({ columnName: 'check_in_photo' })
+    declare checkInPhoto: string | null
+
+    @column({ columnName: 'check_out_photo' })
+    declare checkOutPhoto: string | null
+
     @column()
     declare biometricRef: string | null
 
