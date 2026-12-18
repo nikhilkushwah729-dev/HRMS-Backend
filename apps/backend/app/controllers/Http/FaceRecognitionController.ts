@@ -356,6 +356,8 @@ export default class FaceRecognitionController {
                 action: action,
                 matchScore: `${Math.round(similarity * 100)}%`,
                 selfieUrl: (attendanceRecord as any)?.selfieUrl,
+                checkInPhoto: (attendanceRecord as any)?.checkInPhoto ?? null,
+                checkOutPhoto: (attendanceRecord as any)?.checkOutPhoto ?? null,
             } : undefined,
             tts: {
                 name: employeeName,

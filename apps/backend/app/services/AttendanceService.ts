@@ -750,8 +750,8 @@ export default class AttendanceService {
             is_half_day: Boolean(attendance.isHalfDay),
             source: attendance.source,
             selfie_url: attendance.selfieUrl,
-            check_in_photo: attendance.checkInPhoto ?? attendance.selfieUrl ?? null,
-            check_out_photo: attendance.checkOutPhoto ?? null,
+            check_in_photo: attendance.checkInPhoto ?? (!attendance.checkOut ? attendance.selfieUrl : null) ?? null,
+            check_out_photo: attendance.checkOutPhoto ?? (attendance.checkOut ? attendance.selfieUrl : null) ?? null,
             current_status: attendance.breakStart && !attendance.breakEnd
                 ? 'on_break'
                 : attendance.checkIn && !attendance.checkOut

@@ -830,6 +830,72 @@ test.group('Attendance Module Final Verification', (group) => {
     assert.equal(history.length, 1)
     assert.equal(history[0].checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/in-photo.jpg')
     assert.equal(history[0].checkOutPhoto, 'https://res.cloudinary.com/demo/image/upload/out-photo.jpg')
+
+    const todayStatus = await attendanceService.getTodayAttendance(tenantA.employee.id)
+    assert.equal(todayStatus.check_in_photo, 'https://res.cloudinary.com/demo/image/upload/in-photo.jpg')
+    assert.equal(todayStatus.check_out_photo, 'https://res.cloudinary.com/demo/image/upload/out-photo.jpg')
+  })
+
+  test('Face recognition check_in and check_out return and preserve both checkInPhoto and checkOutPhoto', async ({ assert }) => {
+    const { tenantA } = await setupTestTenants()
+    const faceController = new FaceRecognitionController(attendanceService)
+    const today = DateTime.now().toISODate()!
+
+    await Attendance.query()
+      .where('employee_id', tenantA.employee.id)
+      .whereRaw('DATE(attendance_date) = ?', [today])
+      .delete()
+    await FaceEmbedding.query().where('employee_id', tenantA.employee.id).delete()
+
+    const registeredVector = new Array(128).fill(0.15)
+    await FaceEmbedding.create({
+      employeeId: tenantA.employee.id,
+      orgId: tenantA.org.id,
+      embedding: JSON.stringify(registeredVector),
+      isActive: true,
+    })
+
+    let inResp: any = null
+    await faceController.verify({
+      auth: { user: tenantA.employee },
+      request: {
+        input: (key: string) => (key === 'embedding' ? registeredVector : null),
+        validateUsing: async () => ({
+          employeeId: tenantA.employee.id,
+          action: 'check_in' as const,
+          selfieUrl: 'https://res.cloudinary.com/demo/image/upload/face-in.jpg',
+        }),
+      },
+      response: {
+        ok: (data: any) => { inResp = data; return data },
+        badRequest: (data: any) => { inResp = data; return data },
+      },
+    } as any)
+
+    assert.isTrue(inResp?.success)
+    assert.equal(inResp?.attendance?.checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/face-in.jpg')
+    assert.isNull(inResp?.attendance?.checkOutPhoto ?? null)
+
+    let outResp: any = null
+    await faceController.verify({
+      auth: { user: tenantA.employee },
+      request: {
+        input: (key: string) => (key === 'embedding' ? registeredVector : null),
+        validateUsing: async () => ({
+          employeeId: tenantA.employee.id,
+          action: 'check_out' as const,
+          selfieUrl: 'https://res.cloudinary.com/demo/image/upload/face-out.jpg',
+        }),
+      },
+      response: {
+        ok: (data: any) => { outResp = data; return data },
+        badRequest: (data: any) => { outResp = data; return data },
+      },
+    } as any)
+
+    assert.isTrue(outResp?.success)
+    assert.equal(outResp?.attendance?.checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/face-in.jpg')
+    assert.equal(outResp?.attendance?.checkOutPhoto, 'https://res.cloudinary.com/demo/image/upload/face-out.jpg')
   })
 })
 
