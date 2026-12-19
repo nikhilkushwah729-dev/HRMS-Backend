@@ -897,6 +897,47 @@ test.group('Attendance Module Final Verification', (group) => {
     assert.equal(outResp?.attendance?.checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/face-in.jpg')
     assert.equal(outResp?.attendance?.checkOutPhoto, 'https://res.cloudinary.com/demo/image/upload/face-out.jpg')
   })
+
+  test('Check-in and check-out preserve both photos in deviceInfo fallback when photo columns are unavailable', async ({ assert }) => {
+    const { tenantA } = await setupTestTenants()
+    const today = DateTime.now().toISODate()!
+    const originalEnsure = AttendanceService.ensureAttendancePhotoColumns
+
+    await Attendance.query()
+      .where('employee_id', tenantA.employee.id)
+      .whereRaw('DATE(attendance_date) = ?', [today])
+      .delete()
+
+    AttendanceService.ensureAttendancePhotoColumns = async () => false
+    try {
+      const checkedIn = await attendanceService.checkIn(tenantA.employee.id, tenantA.org.id, {
+        source: 'camera',
+        latitude: 26.2183,
+        longitude: 78.1828,
+        selfieUrl: 'https://res.cloudinary.com/demo/image/upload/fallback-in.jpg',
+      })
+
+      assert.isNull(checkedIn.checkInPhoto ?? null)
+      assert.include(checkedIn.deviceInfo || '', 'fallback-in.jpg')
+
+      const checkedOut = await attendanceService.checkOut(tenantA.employee.id, {
+        source: 'camera',
+        latitude: 26.2184,
+        longitude: 78.1829,
+        selfieUrl: 'https://res.cloudinary.com/demo/image/upload/fallback-out.jpg',
+      })
+
+      const parsedDevice = JSON.parse(checkedOut.deviceInfo || '{}')
+      assert.equal(parsedDevice.checkInPhoto, 'https://res.cloudinary.com/demo/image/upload/fallback-in.jpg')
+      assert.equal(parsedDevice.checkOutPhoto, 'https://res.cloudinary.com/demo/image/upload/fallback-out.jpg')
+
+      const todayStatus = await attendanceService.getTodayAttendance(tenantA.employee.id)
+      assert.equal(todayStatus.check_in_photo, 'https://res.cloudinary.com/demo/image/upload/fallback-in.jpg')
+      assert.equal(todayStatus.check_out_photo, 'https://res.cloudinary.com/demo/image/upload/fallback-out.jpg')
+    } finally {
+      AttendanceService.ensureAttendancePhotoColumns = originalEnsure
+    }
+  })
 })
 
 

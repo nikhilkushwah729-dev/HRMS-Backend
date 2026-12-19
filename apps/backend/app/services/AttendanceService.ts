@@ -14,40 +14,57 @@ export default class AttendanceService {
     private static isShiftsTableEnsured = false
     private static isPhotoColumnsEnsured = false
 
+    private static async hasAttendanceColumn(columnName: 'check_in_photo' | 'check_out_photo'): Promise<boolean> {
+        try {
+            await db.rawQuery(`SELECT ${columnName} FROM attendances LIMIT 0`)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static isUnknownPhotoColumnError(error: any): boolean {
+        const msg = String(error?.message || '').toLowerCase()
+        return (
+            (msg.includes('unknown column') || msg.includes('no such column') || msg.includes('has no column named')) &&
+            (msg.includes('check_in_photo') || msg.includes('check_out_photo'))
+        )
+    }
+
     public static async ensureAttendancePhotoColumns(): Promise<boolean> {
         if (AttendanceService.isPhotoColumnsEnsured) return true
         try {
             const schema = db.connection().schema
-            const hasTable = await schema.hasTable('attendances')
+            const hasTable = await schema.hasTable('attendances').catch(() => false)
             if (!hasTable) return false
 
-            let hasIn = await schema.hasColumn('attendances', 'check_in_photo').catch(() => false)
-            let hasOut = await schema.hasColumn('attendances', 'check_out_photo').catch(() => false)
+            let hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
+            let hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
 
             if (!hasIn) {
                 try {
-                    await schema.alterTable('attendances', (table) => {
-                        table.string('check_in_photo', 500).nullable()
-                    })
+                    await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_in_photo VARCHAR(500) NULL;')
                 } catch {
                     try {
-                        await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_in_photo VARCHAR(500) NULL;')
+                        await schema.alterTable('attendances', (table) => {
+                            table.string('check_in_photo', 500).nullable()
+                        })
                     } catch {}
                 }
-                hasIn = await schema.hasColumn('attendances', 'check_in_photo').catch(() => false)
+                hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
             }
 
             if (!hasOut) {
                 try {
-                    await schema.alterTable('attendances', (table) => {
-                        table.string('check_out_photo', 500).nullable()
-                    })
+                    await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_out_photo VARCHAR(500) NULL;')
                 } catch {
                     try {
-                        await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_out_photo VARCHAR(500) NULL;')
+                        await schema.alterTable('attendances', (table) => {
+                            table.string('check_out_photo', 500).nullable()
+                        })
                     } catch {}
                 }
-                hasOut = await schema.hasColumn('attendances', 'check_out_photo').catch(() => false)
+                hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
             }
 
             if (hasIn && hasOut) {
@@ -482,23 +499,44 @@ export default class AttendanceService {
             ? this.mergePhotosIntoDeviceInfo(deviceInfo, { checkInPhoto: resolvedInPhoto })
             : deviceInfo
 
+        const basePayload = {
+            ...rest,
+            ...(resolvedInPhoto ? { selfieUrl: resolvedInPhoto } : {}),
+            checkInLat: latitude,
+            checkInLng: longitude,
+            deviceInfo: resolvedDeviceInfo,
+            employeeId,
+            orgId,
+            shiftId: shiftIdToSave,
+            attendanceDate: now,
+            checkIn: now,
+            status: isLate ? 'late' as const : (holiday ? 'holiday' as const : 'present' as const),
+            isLate,
+        }
+
         try {
             return await Attendance.create({
-                ...rest,
-                ...(resolvedInPhoto ? { selfieUrl: resolvedInPhoto } : {}),
+                ...basePayload,
                 ...(hasPhotoCols && resolvedInPhoto ? { checkInPhoto: resolvedInPhoto } : {}),
-                checkInLat: latitude,
-                checkInLng: longitude,
-                deviceInfo: resolvedDeviceInfo,
-                employeeId,
-                orgId,
-                shiftId: shiftIdToSave,
-                attendanceDate: now,
-                checkIn: now,
-                status: isLate ? 'late' : (holiday ? 'holiday' : 'present'),
-                isLate,
             })
         } catch (error: any) {
+            if (AttendanceService.isUnknownPhotoColumnError(error)) {
+                AttendanceService.isPhotoColumnsEnsured = false
+                const fallbackDeviceInfo = resolvedInPhoto
+                    ? this.mergePhotosIntoDeviceInfo(deviceInfo, { checkInPhoto: resolvedInPhoto })
+                    : deviceInfo
+                try {
+                    return await Attendance.create({
+                        ...basePayload,
+                        deviceInfo: fallbackDeviceInfo,
+                    })
+                } catch (retryError: any) {
+                    if (String(retryError?.message || '').includes('uk_emp_date')) {
+                        throw new Exception('Attendance for today already exists', { status: 400 })
+                    }
+                    throw retryError
+                }
+            }
             if (String(error?.message || '').includes('uk_emp_date')) {
                 throw new Exception('Attendance for today already exists', { status: 400 })
             }
@@ -590,10 +628,12 @@ export default class AttendanceService {
 
         if (data.source) attendance.source = data.source
         const outPhoto = data.checkOutPhoto || data.check_out_photo || data.selfieUrl || null
+        const devicePhotos = this.extractPhotosFromDeviceInfo(attendance.deviceInfo)
+        const preservedIn = attendance.checkInPhoto || devicePhotos.checkInPhoto || attendance.selfieUrl || undefined
         const hasPhotoCols = await AttendanceService.ensureAttendancePhotoColumns()
         if (hasPhotoCols) {
-            if (!attendance.checkInPhoto && attendance.selfieUrl) {
-                attendance.checkInPhoto = attendance.selfieUrl
+            if (!attendance.checkInPhoto && preservedIn) {
+                attendance.checkInPhoto = preservedIn
             }
             if (outPhoto) {
                 attendance.checkOutPhoto = outPhoto
@@ -602,7 +642,6 @@ export default class AttendanceService {
         if (data.biometricRef) attendance.biometricRef = data.biometricRef
         if (data.deviceInfo) attendance.deviceInfo = data.deviceInfo
         if (!hasPhotoCols) {
-            const preservedIn = attendance.checkInPhoto || attendance.selfieUrl || undefined
             attendance.deviceInfo = this.mergePhotosIntoDeviceInfo(attendance.deviceInfo, {
                 ...(preservedIn ? { checkInPhoto: preservedIn } : {}),
                 ...(outPhoto ? { checkOutPhoto: outPhoto } : {}),
@@ -610,12 +649,43 @@ export default class AttendanceService {
         }
         if (outPhoto) attendance.selfieUrl = outPhoto
 
-        await attendance.save()
+        try {
+            await attendance.save()
+        } catch (error: any) {
+            if (!AttendanceService.isUnknownPhotoColumnError(error)) {
+                throw error
+            }
+            AttendanceService.isPhotoColumnsEnsured = false
+            delete (attendance.$attributes as any).checkInPhoto
+            delete (attendance.$attributes as any).checkOutPhoto
+            delete (attendance.$dirty as any).checkInPhoto
+            delete (attendance.$dirty as any).checkOutPhoto
+            attendance.deviceInfo = this.mergePhotosIntoDeviceInfo(attendance.deviceInfo, {
+                ...(preservedIn ? { checkInPhoto: preservedIn } : {}),
+                ...(outPhoto ? { checkOutPhoto: outPhoto } : {}),
+            })
+            await attendance.save()
+        }
+
         if (!Attendance.persistsWorkHours() && attendance.checkIn) {
             attendance.$attributes.workHours = computedWorkHours
             attendance.$original.workHours = computedWorkHours
         }
         return attendance
+    }
+
+    private extractPhotosFromDeviceInfo(existing: string | null | undefined): { checkInPhoto?: string; checkOutPhoto?: string } {
+        if (!existing) return {}
+        try {
+            const parsed = typeof existing === 'string' ? JSON.parse(existing) : existing
+            if (parsed && typeof parsed === 'object') {
+                return {
+                    ...(parsed.checkInPhoto ? { checkInPhoto: String(parsed.checkInPhoto) } : {}),
+                    ...(parsed.checkOutPhoto ? { checkOutPhoto: String(parsed.checkOutPhoto) } : {}),
+                }
+            }
+        } catch {}
+        return {}
     }
 
     private mergePhotosIntoDeviceInfo(
@@ -738,6 +808,7 @@ export default class AttendanceService {
         }
 
         const netWorkHours = Math.max(0, parseFloat((totalWorkHours - breakTimeMinutes / 60).toFixed(2)))
+        const devicePhotos = this.extractPhotosFromDeviceInfo(attendance.deviceInfo)
 
         return {
             id: attendance.id,
@@ -750,8 +821,8 @@ export default class AttendanceService {
             is_half_day: Boolean(attendance.isHalfDay),
             source: attendance.source,
             selfie_url: attendance.selfieUrl,
-            check_in_photo: attendance.checkInPhoto ?? (!attendance.checkOut ? attendance.selfieUrl : null) ?? null,
-            check_out_photo: attendance.checkOutPhoto ?? (attendance.checkOut ? attendance.selfieUrl : null) ?? null,
+            check_in_photo: attendance.checkInPhoto ?? devicePhotos.checkInPhoto ?? (!attendance.checkOut ? attendance.selfieUrl : null) ?? null,
+            check_out_photo: attendance.checkOutPhoto ?? devicePhotos.checkOutPhoto ?? (attendance.checkOut ? attendance.selfieUrl : null) ?? null,
             current_status: attendance.breakStart && !attendance.breakEnd
                 ? 'on_break'
                 : attendance.checkIn && !attendance.checkOut
