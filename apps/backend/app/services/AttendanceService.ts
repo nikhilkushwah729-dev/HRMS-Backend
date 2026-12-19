@@ -13,6 +13,10 @@ export default class AttendanceService {
     private static isEmployeeShiftsTableEnsured = false
     private static isShiftsTableEnsured = false
     private static isPhotoColumnsEnsured = false
+    private static photoColumnsPromise: Promise<boolean> | null = null
+    private static photoBackfillStarted = false
+    private static hasEmployeeShiftEffectiveFromCache: boolean | null = null
+    private static hasShiftIsActiveCache: boolean | null = null
 
     private static async hasAttendanceColumn(columnName: 'check_in_photo' | 'check_out_photo'): Promise<boolean> {
         try {
@@ -31,43 +35,11 @@ export default class AttendanceService {
         )
     }
 
-    public static async ensureAttendancePhotoColumns(): Promise<boolean> {
-        if (AttendanceService.isPhotoColumnsEnsured) return true
-        try {
-            const schema = db.connection().schema
-            const hasTable = await schema.hasTable('attendances').catch(() => false)
-            if (!hasTable) return false
-
-            let hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
-            let hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
-
-            if (!hasIn) {
-                try {
-                    await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_in_photo VARCHAR(500) NULL;')
-                } catch {
-                    try {
-                        await schema.alterTable('attendances', (table) => {
-                            table.string('check_in_photo', 500).nullable()
-                        })
-                    } catch {}
-                }
-                hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
-            }
-
-            if (!hasOut) {
-                try {
-                    await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_out_photo VARCHAR(500) NULL;')
-                } catch {
-                    try {
-                        await schema.alterTable('attendances', (table) => {
-                            table.string('check_out_photo', 500).nullable()
-                        })
-                    } catch {}
-                }
-                hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
-            }
-
-            if (hasIn && hasOut) {
+    private static triggerPhotoBackfill() {
+        if (AttendanceService.photoBackfillStarted) return
+        AttendanceService.photoBackfillStarted = true
+        setTimeout(() => {
+            void (async () => {
                 try {
                     await db.rawQuery(
                         'UPDATE attendances SET check_in_photo = selfie_url WHERE selfie_url IS NOT NULL AND check_in_photo IS NULL AND check_out IS NULL'
@@ -76,15 +48,85 @@ export default class AttendanceService {
                         'UPDATE attendances SET check_out_photo = selfie_url WHERE selfie_url IS NOT NULL AND check_out_photo IS NULL AND check_out IS NOT NULL'
                     )
                 } catch {}
-                AttendanceService.isPhotoColumnsEnsured = true
-                return true
-            }
+            })()
+        }, 0)
+    }
 
-            return false
-        } catch (error) {
-            console.warn('[AttendanceService] ensureAttendancePhotoColumns warning:', error)
-            return false
+    public static async ensureAttendancePhotoColumns(): Promise<boolean> {
+        if (AttendanceService.isPhotoColumnsEnsured) return true
+        if (AttendanceService.photoColumnsPromise) {
+            return AttendanceService.photoColumnsPromise
         }
+
+        AttendanceService.photoColumnsPromise = (async () => {
+            try {
+                let hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
+                let hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
+
+                if (hasIn && hasOut) {
+                    AttendanceService.isPhotoColumnsEnsured = true
+                    AttendanceService.triggerPhotoBackfill()
+                    return true
+                }
+
+                const schema = db.connection().schema
+                const hasTable = await schema.hasTable('attendances').catch(() => false)
+                if (!hasTable) return false
+
+                if (!hasIn && !hasOut) {
+                    try {
+                        await db.rawQuery(
+                            'ALTER TABLE attendances ADD COLUMN check_in_photo VARCHAR(500) NULL, ADD COLUMN check_out_photo VARCHAR(500) NULL;'
+                        )
+                    } catch {
+                        // SQLite only supports one ADD COLUMN per ALTER TABLE statement
+                    }
+                    hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
+                    hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
+                }
+
+                if (!hasIn) {
+                    try {
+                        await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_in_photo VARCHAR(500) NULL;')
+                    } catch {
+                        try {
+                            await schema.alterTable('attendances', (table) => {
+                                table.string('check_in_photo', 500).nullable()
+                            })
+                        } catch {}
+                    }
+                    hasIn = await AttendanceService.hasAttendanceColumn('check_in_photo')
+                }
+
+                if (!hasOut) {
+                    try {
+                        await db.rawQuery('ALTER TABLE attendances ADD COLUMN check_out_photo VARCHAR(500) NULL;')
+                    } catch {
+                        try {
+                            await schema.alterTable('attendances', (table) => {
+                                table.string('check_out_photo', 500).nullable()
+                            })
+                        } catch {}
+                    }
+                    hasOut = await AttendanceService.hasAttendanceColumn('check_out_photo')
+                }
+
+                if (hasIn && hasOut) {
+                    AttendanceService.isPhotoColumnsEnsured = true
+                    AttendanceService.triggerPhotoBackfill()
+                    return true
+                }
+
+                return false
+            } catch (error) {
+                console.warn('[AttendanceService] ensureAttendancePhotoColumns warning:', error)
+                return false
+            } finally {
+                AttendanceService.photoColumnsPromise = null
+            }
+        })()
+
+        return AttendanceService.photoColumnsPromise
     }
 
     public static async ensureShiftsTable() {
@@ -398,8 +440,15 @@ export default class AttendanceService {
             try {
                 await AttendanceService.ensureEmployeeShiftsTable()
 
-                const schema = db.connection().schema
-                const hasEffectiveFrom = await schema.hasColumn('employee_shifts', 'effective_from').catch(() => false)
+                if (AttendanceService.hasEmployeeShiftEffectiveFromCache === null) {
+                    try {
+                        await db.rawQuery('SELECT effective_from FROM employee_shifts LIMIT 0')
+                        AttendanceService.hasEmployeeShiftEffectiveFromCache = true
+                    } catch {
+                        AttendanceService.hasEmployeeShiftEffectiveFromCache = false
+                    }
+                }
+                const hasEffectiveFrom = AttendanceService.hasEmployeeShiftEffectiveFromCache
 
                 let empShiftQuery = EmployeeShift.query()
                     .where('employee_id', employeeId)
@@ -430,8 +479,15 @@ export default class AttendanceService {
                 try {
                     await AttendanceService.ensureShiftsTable()
 
-                    const schema = db.connection().schema
-                    const hasIsActive = await schema.hasColumn('shifts', 'is_active').catch(() => false)
+                    if (AttendanceService.hasShiftIsActiveCache === null) {
+                        try {
+                            await db.rawQuery('SELECT is_active FROM shifts LIMIT 0')
+                            AttendanceService.hasShiftIsActiveCache = true
+                        } catch {
+                            AttendanceService.hasShiftIsActiveCache = false
+                        }
+                    }
+                    const hasIsActive = AttendanceService.hasShiftIsActiveCache
 
                     let shiftQuery = Shift.query().where('org_id', orgId)
                     if (hasIsActive) {
