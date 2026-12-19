@@ -744,6 +744,30 @@ export default class AttendanceService {
         return {}
     }
 
+    private stripPhotoFromDeviceInfo(
+        existing: string | null | undefined,
+        remove: 'check_out' | 'both'
+    ): string | null {
+        if (!existing) return null
+        try {
+            const parsed = typeof existing === 'string' ? JSON.parse(existing) : existing
+            if (parsed && typeof parsed === 'object') {
+                const clone = { ...parsed }
+                if (remove === 'check_out' || remove === 'both') {
+                    delete clone.checkOutPhoto
+                    delete clone.check_out_photo
+                }
+                if (remove === 'both') {
+                    delete clone.checkInPhoto
+                    delete clone.check_in_photo
+                    delete clone.selfieUrl
+                }
+                return Object.keys(clone).length ? JSON.stringify(clone) : null
+            }
+        } catch {}
+        return existing
+    }
+
     private mergePhotosIntoDeviceInfo(
         existing: string | null | undefined,
         photos: { checkInPhoto?: string; checkOutPhoto?: string }
@@ -1197,6 +1221,130 @@ export default class AttendanceService {
             approved_by: updated.approvedBy,
             approved_at: updated.approvedAt,
             created_at: updated.createdAt,
+        }
+    }
+
+    /**
+     * Admin-only: withdraw/reset an employee's recorded Time In / Time Out punch
+     */
+    async withdrawAttendancePunch(
+        attendanceId: number,
+        orgId: number,
+        adminId: number,
+        punchType: 'check_in' | 'check_out' | 'both',
+        reason?: string
+    ) {
+        const hasPhotoCols = await AttendanceService.ensureAttendancePhotoColumns()
+        const attendance = await Attendance.query()
+            .where('id', attendanceId)
+            .where('org_id', orgId)
+            .first()
+
+        if (!attendance) {
+            throw new Exception('Attendance record not found in your organization', { status: 404 })
+        }
+
+        const lockDate = attendance.attendanceDate instanceof DateTime
+            ? attendance.attendanceDate
+            : DateTime.fromISO(String(attendance.attendanceDate))
+        if (lockDate.isValid && await this.isPayrollLockedForDate(attendance.employeeId, orgId, lockDate)) {
+            throw new Exception('Attendance for this period is locked because payroll has already been processed or paid', { status: 400 })
+        }
+
+        const normalizedDate = attendance.attendanceDate instanceof DateTime
+            ? attendance.attendanceDate.toISODate()
+            : String(attendance.attendanceDate).slice(0, 10)
+
+        if (punchType === 'check_in') {
+            if (!attendance.checkIn) {
+                throw new Exception('No Time In punch exists to withdraw', { status: 400 })
+            }
+            if (attendance.checkOut) {
+                throw new Exception('Time Out punch exists. Withdraw Time Out first or withdraw full session.', { status: 400 })
+            }
+            await attendance.delete()
+            return {
+                withdrawn: 'check_in' as const,
+                deleted: true,
+                attendance_id: attendanceId,
+                employee_id: attendance.employeeId,
+                date: normalizedDate,
+                message: 'Time In punch withdrawn successfully',
+            }
+        }
+
+        if (punchType === 'both') {
+            if (!attendance.checkIn && !attendance.checkOut) {
+                throw new Exception('No attendance punches exist to withdraw', { status: 400 })
+            }
+            await attendance.delete()
+            return {
+                withdrawn: 'both' as const,
+                deleted: true,
+                attendance_id: attendanceId,
+                employee_id: attendance.employeeId,
+                date: normalizedDate,
+                message: 'Time In and Time Out punches withdrawn successfully',
+            }
+        }
+
+        // punchType === 'check_out': reset check-out fields so employee returns to clocked-in state
+        if (!attendance.checkOut) {
+            throw new Exception('No Time Out punch exists to withdraw', { status: 400 })
+        }
+
+        const devicePhotos = this.extractPhotosFromDeviceInfo(attendance.deviceInfo)
+        const preservedInPhoto = attendance.checkInPhoto || devicePhotos.checkInPhoto || null
+
+        attendance.checkOut = null
+        attendance.checkOutLat = null
+        attendance.checkOutLng = null
+        attendance.netWorkHours = 0
+        attendance.isHalfDay = false
+        attendance.isOvertime = false
+        attendance.status = attendance.isLate ? 'late' : 'present'
+        attendance.selfieUrl = preservedInPhoto
+        attendance.deviceInfo = this.stripPhotoFromDeviceInfo(attendance.deviceInfo, 'check_out')
+        attendance.modifiedBy = adminId
+        attendance.modifiedAt = DateTime.now()
+
+        if (hasPhotoCols) {
+            attendance.checkOutPhoto = null
+            if (!attendance.checkInPhoto && preservedInPhoto) {
+                attendance.checkInPhoto = preservedInPhoto
+            }
+        }
+
+        if (Attendance.persistsWorkHours()) {
+            attendance.workHours = null
+        }
+
+        const auditNote = `[Punch Withdrawn: check_out${reason ? ` - ${reason}` : ''}]`
+        const combinedNotes = attendance.notes ? `${attendance.notes} ${auditNote}` : auditNote
+        attendance.notes = combinedNotes.slice(0, 500)
+
+        try {
+            await attendance.save()
+        } catch (error: any) {
+            if (!AttendanceService.isUnknownPhotoColumnError(error)) {
+                throw error
+            }
+            AttendanceService.isPhotoColumnsEnsured = false
+            delete (attendance.$attributes as any).checkInPhoto
+            delete (attendance.$attributes as any).checkOutPhoto
+            delete (attendance.$dirty as any).checkInPhoto
+            delete (attendance.$dirty as any).checkOutPhoto
+            await attendance.save()
+        }
+
+        return {
+            withdrawn: 'check_out' as const,
+            deleted: false,
+            attendance_id: attendance.id,
+            employee_id: attendance.employeeId,
+            date: normalizedDate,
+            attendance,
+            message: 'Time Out punch withdrawn successfully',
         }
     }
 

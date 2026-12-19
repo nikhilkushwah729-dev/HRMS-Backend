@@ -266,6 +266,7 @@ router.group(() => {
   router.post('manual/process', [AttendancesController, 'processManual'])
   router.post('manual/withdraw', [AttendancesController, 'withdrawManual']).as('attendance.manualWithdraw')
   router.post('manual/:id/withdraw', [AttendancesController, 'withdrawManual']).as('attendance.manualWithdrawById')
+  router.post('/:id/withdraw-punch', [AttendancesController, 'withdrawPunch']).as('attendance.withdrawPunch').use(middleware.permission({ permission: 'attendance_update' }))
 
   // Overtime
   router.post('overtime/request', [AttendancesController, 'requestOvertime'])

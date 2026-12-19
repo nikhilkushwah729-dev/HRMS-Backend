@@ -1,5 +1,6 @@
 import { HttpContext } from '@adonisjs/core/http'
 import AttendanceService from '#services/AttendanceService'
+import AuthorizationService from '#services/AuthorizationService'
 import MediaUploadService from '#services/MediaUploadService'
 import { inject } from '@adonisjs/core'
 import vine from '@vinejs/vine'
@@ -88,6 +89,13 @@ export default class AttendancesController {
             request_id: vine.number(),
             action: vine.enum(['approved', 'rejected']),
             reason: vine.string().optional(),
+        })
+    )
+
+    static withdrawPunchValidator = vine.compile(
+        vine.object({
+            punchType: vine.enum(['check_in', 'check_out', 'both']),
+            reason: vine.string().trim().minLength(2).maxLength(300).optional(),
         })
     )
 
@@ -326,6 +334,44 @@ export default class AttendancesController {
         return response.ok({
             status: 'success',
             message: 'Manual attendance request withdrawn successfully',
+            data: result,
+        })
+    }
+
+    /**
+     * Admin-only: withdraw an employee's Time In / Time Out punch
+     */
+    async withdrawPunch({ auth, params, request, response }: HttpContext) {
+        const employee = auth.user!
+        const authService = new AuthorizationService()
+        const canUpdateAttendance = await authService.ensurePermission(employee, 'attendance_update')
+        if (!canUpdateAttendance) {
+            return response.forbidden({
+                status: 'error',
+                message: 'Only authorized administrators can withdraw employee Time In / Time Out punches.',
+            })
+        }
+
+        const attendanceId = Number(params.id)
+        if (!Number.isInteger(attendanceId) || attendanceId <= 0) {
+            return response.badRequest({
+                status: 'error',
+                message: 'Valid attendance record ID is required',
+            })
+        }
+
+        const data = await request.validateUsing(AttendancesController.withdrawPunchValidator)
+        const result = await this.attendanceService.withdrawAttendancePunch(
+            attendanceId,
+            employee.orgId,
+            employee.id,
+            data.punchType,
+            data.reason
+        )
+
+        return response.ok({
+            status: 'success',
+            message: result.message,
             data: result,
         })
     }
