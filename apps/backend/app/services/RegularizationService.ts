@@ -3,8 +3,171 @@ import Attendance from '#models/attendance'
 import Payroll from '#models/payroll'
 import { DateTime } from 'luxon'
 import { Exception } from '@adonisjs/core/exceptions'
+import db from '@adonisjs/lucid/services/db'
+
+type RegularizationColumnSpec = {
+    name: 'check_in' | 'check_out' | 'admin_notes' | 'rejection_reason' | 'updated_at'
+    sqlDefinition: string
+    addToTable: (table: any) => void
+}
+
+const REQUIRED_REGULARIZATION_COLUMNS: RegularizationColumnSpec[] = [
+    {
+        name: 'check_in',
+        sqlDefinition: 'TIME NULL',
+        addToTable: (table) => table.time('check_in').nullable(),
+    },
+    {
+        name: 'check_out',
+        sqlDefinition: 'TIME NULL',
+        addToTable: (table) => table.time('check_out').nullable(),
+    },
+    {
+        name: 'admin_notes',
+        sqlDefinition: 'TEXT NULL',
+        addToTable: (table) => table.text('admin_notes').nullable(),
+    },
+    {
+        name: 'rejection_reason',
+        sqlDefinition: 'TEXT NULL',
+        addToTable: (table) => table.text('rejection_reason').nullable(),
+    },
+    {
+        name: 'updated_at',
+        sqlDefinition: 'TIMESTAMP NULL',
+        addToTable: (table) => table.timestamp('updated_at').nullable(),
+    },
+]
 
 export default class RegularizationService {
+    private static isSchemaEnsured = false
+    private static schemaEnsurePromise: Promise<boolean> | null = null
+
+    private static async hasRegularizationColumn(
+        columnName: RegularizationColumnSpec['name']
+    ): Promise<boolean> {
+        try {
+            await db.rawQuery(`SELECT ${columnName} FROM attendance_regularizations LIMIT 0`)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public static async ensureRegularizationSchema(): Promise<boolean> {
+        if (RegularizationService.isSchemaEnsured) return true
+        if (RegularizationService.schemaEnsurePromise) {
+            return RegularizationService.schemaEnsurePromise
+        }
+
+        RegularizationService.schemaEnsurePromise = (async () => {
+            try {
+                const isSqlite =
+                    db.connection().dialect.name.includes('sqlite') ||
+                    process.env.DB_CONNECTION === 'sqlite'
+
+                const missingCols: RegularizationColumnSpec[] = []
+                for (const col of REQUIRED_REGULARIZATION_COLUMNS) {
+                    const exists = await RegularizationService.hasRegularizationColumn(col.name)
+                    if (!exists) missingCols.push(col)
+                }
+
+                if (missingCols.length > 0) {
+                    const hasTable = await db
+                        .connection()
+                        .schema.hasTable('attendance_regularizations')
+                        .catch(() => false)
+                    if (!hasTable) return false
+
+                    if (!isSqlite && missingCols.length > 1) {
+                        const addClauses = missingCols
+                            .map((col) => `ADD COLUMN \`${col.name}\` ${col.sqlDefinition}`)
+                            .join(', ')
+                        try {
+                            await db.rawQuery(
+                                `ALTER TABLE attendance_regularizations ${addClauses};`
+                            )
+                        } catch {
+                            // Fall back to per-column alterations below
+                        }
+                    }
+
+                    for (const col of missingCols) {
+                        const existsNow = await RegularizationService.hasRegularizationColumn(
+                            col.name
+                        )
+                        if (existsNow) continue
+                        try {
+                            await db.rawQuery(
+                                `ALTER TABLE attendance_regularizations ADD COLUMN ${col.name} ${col.sqlDefinition};`
+                            )
+                        } catch {
+                            try {
+                                await db
+                                    .connection()
+                                    .schema.alterTable('attendance_regularizations', (table) => {
+                                        col.addToTable(table)
+                                    })
+                            } catch {}
+                        }
+                    }
+                }
+
+                if (!isSqlite) {
+                    try {
+                        const result: any = await db.rawQuery(
+                            "SHOW COLUMNS FROM attendance_regularizations WHERE Field IN ('type', 'status')"
+                        )
+                        const rows: Array<{ Field: string; Type: string }> = Array.isArray(result)
+                            ? result[0] || []
+                            : result?.rows || []
+
+                        for (const row of rows) {
+                            const colType = String(row.Type || '').toLowerCase()
+                            if (row.Field === 'type' && colType.startsWith('enum(')) {
+                                await db.rawQuery(
+                                    "ALTER TABLE attendance_regularizations MODIFY `type` VARCHAR(50) NOT NULL DEFAULT 'missed_punch'"
+                                )
+                            } else if (row.Field === 'status' && colType.startsWith('enum(')) {
+                                await db.rawQuery(
+                                    "ALTER TABLE attendance_regularizations MODIFY `status` VARCHAR(30) NOT NULL DEFAULT 'pending'"
+                                )
+                            }
+                        }
+                    } catch (error) {
+                        console.warn(
+                            '[RegularizationService] Failed to widen type/status columns:',
+                            error
+                        )
+                    }
+                }
+
+                let allPresent = true
+                for (const col of REQUIRED_REGULARIZATION_COLUMNS) {
+                    const exists = await RegularizationService.hasRegularizationColumn(col.name)
+                    if (!exists) {
+                        allPresent = false
+                        break
+                    }
+                }
+
+                if (allPresent) {
+                    RegularizationService.isSchemaEnsured = true
+                }
+                return allPresent
+            } catch (error) {
+                console.warn('[RegularizationService] ensureRegularizationSchema warning:', error)
+                return false
+            } finally {
+                if (!RegularizationService.isSchemaEnsured) {
+                    RegularizationService.schemaEnsurePromise = null
+                }
+            }
+        })()
+
+        return RegularizationService.schemaEnsurePromise
+    }
+
     private async isPayrollLockedForPeriod(orgId: number, employeeId: number, month: number, year: number): Promise<boolean> {
         try {
             const lockedRecord = await Payroll.query()
@@ -28,6 +191,8 @@ export default class RegularizationService {
      * Submit a regularization request
      */
     async submitRequest(employeeId: number, orgId: number, data: any) {
+        await RegularizationService.ensureRegularizationSchema()
+
         const rawDate = data.date || data.regularizationDate
         if (!rawDate) {
             throw new Exception('Date is required for regularization', { status: 400 })
@@ -78,6 +243,8 @@ export default class RegularizationService {
      * Employee withdraws a pending attendance/regularization request
      */
     async withdrawRequest(requestId: number, employeeId: number, orgId: number, reason?: string) {
+        await RegularizationService.ensureRegularizationSchema()
+
         const request = await AttendanceRegularization.query()
             .where('id', requestId)
             .where('org_id', orgId)
@@ -121,6 +288,8 @@ export default class RegularizationService {
      * Approve/Reject a request with strict tenant isolation and full attendance synchronization
      */
     async processRequest(requestId: number, adminId: number, orgId: number, status: 'approved' | 'rejected', notes?: string) {
+        await RegularizationService.ensureRegularizationSchema()
+
         const request = await AttendanceRegularization.query()
             .where('id', requestId)
             .where('org_id', orgId)
@@ -293,6 +462,8 @@ export default class RegularizationService {
         startDate?: string
         endDate?: string
     }) {
+        await RegularizationService.ensureRegularizationSchema()
+
         let query = AttendanceRegularization.query()
             .where('org_id', orgId)
             .preload('employee')

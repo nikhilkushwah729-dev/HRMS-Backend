@@ -26,6 +26,9 @@ export default class EmployeeSelfServiceController {
       amount: vine.number().nullable().optional(),
       attachmentBase64: vine.string().nullable().optional(),
       approverEmployeeId: vine.number().nullable().optional(),
+      meta: vine.object({
+        shiftId: vine.number().optional(),
+      }).nullable().optional(),
     })
   )
 
@@ -75,6 +78,9 @@ export default class EmployeeSelfServiceController {
       attachmentUrl,
       meta: {
         source: 'ess',
+        ...(payload.meta?.shiftId && Number.isInteger(payload.meta.shiftId) && payload.meta.shiftId > 0
+          ? { shiftId: payload.meta.shiftId }
+          : {}),
       },
     })
 

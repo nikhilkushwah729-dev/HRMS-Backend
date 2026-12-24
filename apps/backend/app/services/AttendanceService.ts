@@ -148,6 +148,9 @@ export default class AttendanceService {
 
                 const hasShiftName = await schema.hasColumn('shifts', 'shift_name')
                 const hasName = await schema.hasColumn('shifts', 'name')
+                const isSqlite =
+                    db.connection().dialect.name.includes('sqlite') ||
+                    process.env.DB_CONNECTION === 'sqlite'
                 if (!hasShiftName) {
                     try {
                         await schema.alterTable('shifts', (table) => {
@@ -161,6 +164,11 @@ export default class AttendanceService {
                             await db.rawQuery('UPDATE shifts SET shift_name = name WHERE shift_name IS NULL;')
                         } catch {}
                     }
+                }
+                if (hasName && !isSqlite) {
+                    try {
+                        await db.rawQuery('ALTER TABLE shifts MODIFY `name` VARCHAR(100) NULL DEFAULT NULL;')
+                    } catch {}
                 }
 
                 const hasGraceMinutes = await schema.hasColumn('shifts', 'grace_minutes')
@@ -1182,6 +1190,8 @@ export default class AttendanceService {
      * Get manual attendance requests
      */
     async getManualRequests(employeeId: number) {
+        await RegularizationService.ensureRegularizationSchema()
+
         const results = await db.from('attendance_regularizations')
             .where('employee_id', employeeId)
             .orderBy('created_at', 'desc')
@@ -1661,6 +1671,8 @@ export default class AttendanceService {
      * Get shifts
      */
     async getShifts(orgId: number) {
+        await AttendanceService.ensureShiftsTable()
+
         const shifts = await db.from('shifts')
             .where('org_id', orgId)
             .orderBy('start_time', 'asc')
@@ -1675,12 +1687,25 @@ export default class AttendanceService {
         grace_time?: number
         is_active?: boolean
     }) {
+        await AttendanceService.ensureShiftsTable()
+
+        const hasLegacyName = await db
+            .connection()
+            .schema.hasColumn('shifts', 'name')
+            .catch(() => false)
+        const hasLegacyGraceTime = await db
+            .connection()
+            .schema.hasColumn('shifts', 'grace_time')
+            .catch(() => false)
+
         const [id] = await db.table('shifts').insert({
             org_id: orgId,
             shift_name: data.name,
+            ...(hasLegacyName ? { name: data.name } : {}),
             start_time: data.start_time,
             end_time: data.end_time,
             grace_minutes: data.grace_time ?? 0,
+            ...(hasLegacyGraceTime ? { grace_time: data.grace_time ?? 0 } : {}),
             is_active: data.is_active ?? true,
         })
 
@@ -1695,6 +1720,8 @@ export default class AttendanceService {
         grace_time?: number
         is_active?: boolean
     }) {
+        await AttendanceService.ensureShiftsTable()
+
         const shift = await db.from('shifts')
             .where('org_id', orgId)
             .where('id', id)
@@ -1704,19 +1731,382 @@ export default class AttendanceService {
             throw new Exception('Shift not found', { status: 404 })
         }
 
+        const hasLegacyName = await db
+            .connection()
+            .schema.hasColumn('shifts', 'name')
+            .catch(() => false)
+        const hasLegacyGraceTime = await db
+            .connection()
+            .schema.hasColumn('shifts', 'grace_time')
+            .catch(() => false)
+
+        const nextName = data.name ?? shift.shift_name ?? shift.name
+        const nextGrace = data.grace_time ?? shift.grace_minutes ?? shift.grace_time ?? 0
+
         await db.from('shifts')
             .where('org_id', orgId)
             .where('id', id)
             .update({
-                shift_name: data.name ?? shift.shift_name,
+                shift_name: nextName,
+                ...(hasLegacyName ? { name: nextName } : {}),
                 start_time: data.start_time ?? shift.start_time,
                 end_time: data.end_time ?? shift.end_time,
-                grace_minutes: data.grace_time ?? shift.grace_minutes ?? 0,
+                grace_minutes: nextGrace,
+                ...(hasLegacyGraceTime ? { grace_time: nextGrace } : {}),
                 is_active: data.is_active ?? shift.is_active,
             })
 
         const updated = await db.from('shifts').where('id', id).first()
         return this.mapShiftRecord(updated)
+    }
+
+    async getShiftAssignments(
+        orgId: number,
+        filters: {
+            search?: string
+            fromDate?: string
+            toDate?: string
+            employeeId?: number
+            start?: number
+            end?: number
+        } = {}
+    ) {
+        await AttendanceService.ensureShiftsTable()
+        await AttendanceService.ensureEmployeeShiftsTable()
+
+        const hasId = await db.connection().schema.hasColumn('employee_shifts', 'id').catch(() => false)
+        const hasEffectiveFrom = await db.connection().schema.hasColumn('employee_shifts', 'effective_from').catch(() => false)
+        const hasEffectiveTo = await db.connection().schema.hasColumn('employee_shifts', 'effective_to').catch(() => false)
+        const hasAssignedAt = await db.connection().schema.hasColumn('employee_shifts', 'assigned_at').catch(() => false)
+
+        const query = db
+            .from('employee_shifts as es')
+            .join('employees as e', 'e.id', 'es.employee_id')
+            .join('shifts as s', 's.id', 'es.shift_id')
+            .where('e.org_id', orgId)
+            .where('s.org_id', orgId)
+            .select(
+                hasId ? 'es.id as id' : db.raw('0 as id'),
+                'es.employee_id as employee_id',
+                'es.shift_id as shift_id',
+                hasEffectiveFrom ? 'es.effective_from as effective_from' : db.raw('NULL as effective_from'),
+                hasEffectiveTo ? 'es.effective_to as effective_to' : db.raw('NULL as effective_to'),
+                hasAssignedAt ? 'es.assigned_at as assigned_at' : db.raw('NULL as assigned_at'),
+                'e.first_name as first_name',
+                'e.last_name as last_name',
+                'e.employee_code as employee_code',
+                's.*'
+            )
+
+        // Re-select unambiguous columns for id / shift fields
+        query.clearSelect()
+        const selectFields: any[] = [
+            hasId ? 'es.id as assignment_id' : db.raw('0 as assignment_id'),
+            'es.employee_id as employee_id',
+            'es.shift_id as shift_id',
+            hasEffectiveFrom ? 'es.effective_from as effective_from' : db.raw('NULL as effective_from'),
+            hasEffectiveTo ? 'es.effective_to as effective_to' : db.raw('NULL as effective_to'),
+            hasAssignedAt ? 'es.assigned_at as assigned_at' : db.raw('NULL as assigned_at'),
+            'e.first_name as first_name',
+            'e.last_name as last_name',
+            'e.employee_code as employee_code',
+            's.start_time as start_time',
+            's.end_time as end_time',
+        ]
+        const hasShiftName = await db.connection().schema.hasColumn('shifts', 'shift_name').catch(() => false)
+        const hasLegacyName = await db.connection().schema.hasColumn('shifts', 'name').catch(() => false)
+        if (hasShiftName) selectFields.push('s.shift_name as shift_name')
+        if (hasLegacyName) selectFields.push('s.name as legacy_shift_name')
+        query.select(...selectFields)
+
+        if (filters.employeeId && Number.isFinite(Number(filters.employeeId))) {
+            query.where('es.employee_id', Number(filters.employeeId))
+        }
+        if (filters.fromDate && hasEffectiveFrom) {
+            query.where('es.effective_from', '>=', filters.fromDate)
+        }
+        if (filters.toDate && hasEffectiveFrom) {
+            query.where('es.effective_from', '<=', filters.toDate)
+        }
+        if (filters.search && filters.search.trim()) {
+            const term = `%${filters.search.trim().toLowerCase()}%`
+            query.where((builder) => {
+                builder
+                    .whereRaw('LOWER(e.first_name) LIKE ?', [term])
+                    .orWhereRaw('LOWER(e.last_name) LIKE ?', [term])
+                    .orWhereRaw('LOWER(COALESCE(e.employee_code, \'\')) LIKE ?', [term])
+                if (hasShiftName) {
+                    builder.orWhereRaw('LOWER(COALESCE(s.shift_name, \'\')) LIKE ?', [term])
+                }
+                if (hasLegacyName) {
+                    builder.orWhereRaw('LOWER(COALESCE(s.name, \'\')) LIKE ?', [term])
+                }
+            })
+        }
+
+        if (hasEffectiveFrom) {
+            query.orderBy('es.effective_from', 'desc')
+        }
+        if (hasId) {
+            query.orderBy('es.id', 'desc')
+        }
+
+        const start = Number(filters.start ?? 0)
+        const end = Number(filters.end ?? 0)
+        if (Number.isFinite(end) && end > start) {
+            query.offset(Math.max(0, start)).limit(Math.min(500, end - start))
+        } else {
+            query.limit(250)
+        }
+
+        const rows = await query
+        return rows.map((row: any, idx: number) => {
+            const shiftName = row.shift_name ?? row.legacy_shift_name ?? 'Shift'
+            const fromDate = row.effective_from ? String(row.effective_from).slice(0, 10) : ''
+            const toDate = row.effective_to ? String(row.effective_to).slice(0, 10) : ''
+            return {
+                id: Number(row.assignment_id) || idx + 1,
+                employeeId: Number(row.employee_id),
+                shiftId: Number(row.shift_id),
+                employeeCode: String(row.employee_code ?? ''),
+                empName: `${row.first_name ?? ''} ${row.last_name ?? ''}`.trim() || 'Employee',
+                defaultShift: '—',
+                newShift: shiftName,
+                date: fromDate && toDate ? `${fromDate} → ${toDate}` : fromDate || 'Ongoing',
+                effectiveFrom: fromDate || null,
+                effectiveTo: toDate || null,
+                timeIn: String(row.start_time ?? '').slice(0, 5),
+                timeOut: String(row.end_time ?? '').slice(0, 5),
+            }
+        })
+    }
+
+    async assignShifts(
+        orgId: number,
+        data: {
+            empList?: number[]
+            applyToAll?: boolean
+            shiftRotArray: Array<{
+                scheduledate: string
+                scheduledateto?: string | null
+                shiftid: number
+            }>
+        }
+    ) {
+        await AttendanceService.ensureShiftsTable()
+        await AttendanceService.ensureEmployeeShiftsTable()
+
+        if (!Array.isArray(data.shiftRotArray) || data.shiftRotArray.length === 0) {
+            throw new Exception('At least one shift rotation is required', { status: 400 })
+        }
+
+        // Resolve target employees strictly within orgId
+        let targetEmployees: Array<{ id: number }> = []
+        if (data.applyToAll) {
+            targetEmployees = await db
+                .from('employees')
+                .where('org_id', orgId)
+                .where('status', 'active')
+                .select('id')
+        } else {
+            const rawIds = [...new Set((data.empList || []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))]
+            if (rawIds.length === 0) {
+                throw new Exception('Select at least one employee or choose Apply to entire organization', { status: 400 })
+            }
+            targetEmployees = await db
+                .from('employees')
+                .where('org_id', orgId)
+                .whereIn('id', rawIds)
+                .select('id')
+        }
+
+        if (targetEmployees.length === 0) {
+            throw new Exception('No valid employees found in your organization', { status: 404 })
+        }
+
+        const shiftIds = [...new Set(data.shiftRotArray.map((r) => Number(r.shiftid)).filter((id) => Number.isInteger(id) && id > 0))]
+        const validShifts = await db
+            .from('shifts')
+            .where('org_id', orgId)
+            .whereIn('id', shiftIds)
+            .select('id')
+        const validShiftSet = new Set(validShifts.map((s: any) => Number(s.id)))
+
+        for (const rot of data.shiftRotArray) {
+            if (!validShiftSet.has(Number(rot.shiftid))) {
+                throw new Exception('One or more selected shifts do not exist in your organization', { status: 404 })
+            }
+            const fromDate = String(rot.scheduledate || '').trim()
+            if (!fromDate || !DateTime.fromISO(fromDate).isValid) {
+                throw new Exception('A valid From Date is required for each shift assignment', { status: 400 })
+            }
+            const toDate = rot.scheduledateto ? String(rot.scheduledateto).trim() : null
+            if (toDate) {
+                if (!DateTime.fromISO(toDate).isValid) {
+                    throw new Exception('Invalid To Date provided', { status: 400 })
+                }
+                if (toDate < fromDate) {
+                    throw new Exception('To Date cannot be earlier than From Date', { status: 400 })
+                }
+            }
+        }
+
+        const hasEffectiveFrom = await db.connection().schema.hasColumn('employee_shifts', 'effective_from').catch(() => false)
+        const hasEffectiveTo = await db.connection().schema.hasColumn('employee_shifts', 'effective_to').catch(() => false)
+        const hasAssignedAt = await db.connection().schema.hasColumn('employee_shifts', 'assigned_at').catch(() => false)
+
+        const employeeIds = targetEmployees.map((e) => Number(e.id))
+        const nowStr = DateTime.now().toFormat('yyyy-MM-dd HH:mm:ss')
+        let assignedCount = 0
+
+        await db.transaction(async (trx) => {
+            for (const rot of data.shiftRotArray) {
+                const shiftId = Number(rot.shiftid)
+                const fromDate = String(rot.scheduledate).trim().slice(0, 10)
+                const toDate = rot.scheduledateto ? String(rot.scheduledateto).trim().slice(0, 10) : null
+
+                for (const employeeId of employeeIds) {
+                    // Close any prior open-ended assignment that started before this permanent/new shift
+                    if (hasEffectiveFrom && hasEffectiveTo && !toDate) {
+                        const prevDay = DateTime.fromISO(fromDate).minus({ days: 1 }).toISODate()!
+                        await trx
+                            .from('employee_shifts')
+                            .where('employee_id', employeeId)
+                            .whereNull('effective_to')
+                            .where('effective_from', '<', fromDate)
+                            .update({ effective_to: prevDay })
+                    }
+
+                    // Remove exact duplicate starting on the same date so re-assigning updates cleanly
+                    if (hasEffectiveFrom) {
+                        await trx
+                            .from('employee_shifts')
+                            .where('employee_id', employeeId)
+                            .where('effective_from', fromDate)
+                            .delete()
+                    }
+
+                    const insertPayload: Record<string, any> = {
+                        employee_id: employeeId,
+                        shift_id: shiftId,
+                    }
+                    if (hasEffectiveFrom) insertPayload.effective_from = fromDate
+                    if (hasEffectiveTo) insertPayload.effective_to = toDate
+                    if (hasAssignedAt) insertPayload.assigned_at = nowStr
+
+                    await trx.table('employee_shifts').insert(insertPayload)
+                    assignedCount++
+                }
+            }
+        })
+
+        return {
+            employeeCount: employeeIds.length,
+            assignedCount,
+        }
+    }
+
+    async deleteShiftAssignment(orgId: number, id: number) {
+        await AttendanceService.ensureEmployeeShiftsTable()
+        const hasId = await db.connection().schema.hasColumn('employee_shifts', 'id').catch(() => false)
+        if (!hasId) {
+            throw new Exception('Deleting individual shift assignments is not supported on this table schema', { status: 400 })
+        }
+
+        const existing = await db
+            .from('employee_shifts as es')
+            .join('employees as e', 'e.id', 'es.employee_id')
+            .where('es.id', id)
+            .where('e.org_id', orgId)
+            .select('es.id')
+            .first()
+
+        if (!existing) {
+            throw new Exception('Shift assignment not found in your organization', { status: 404 })
+        }
+
+        await db.from('employee_shifts').where('id', id).delete()
+        return { success: true }
+    }
+
+    public static async applyApprovedShiftChangeRequest(
+        orgId: number,
+        employeeId: number,
+        request: {
+            title?: string | null
+            requestDate?: string | null
+            startDate?: string | null
+            endDate?: string | null
+            meta?: Record<string, any> | null
+        }
+    ): Promise<boolean> {
+        try {
+            const title = String(request.title || '').trim()
+            const isShiftChange =
+                title.toLowerCase().startsWith('shift change:') ||
+                Number(request.meta?.shiftId ?? 0) > 0
+            if (!isShiftChange) return false
+
+            await AttendanceService.ensureShiftsTable()
+            await AttendanceService.ensureEmployeeShiftsTable()
+
+            let targetShiftId = Number(request.meta?.shiftId ?? 0) || null
+
+            if (targetShiftId) {
+                const shiftRow = await db
+                    .from('shifts')
+                    .where('org_id', orgId)
+                    .where('id', targetShiftId)
+                    .select('id')
+                    .first()
+                if (!shiftRow) targetShiftId = null
+            }
+
+            if (!targetShiftId && title.toLowerCase().startsWith('shift change:')) {
+                const shiftName = title.slice('shift change:'.length).trim().toLowerCase()
+                if (shiftName) {
+                    const hasShiftName = await db.connection().schema.hasColumn('shifts', 'shift_name').catch(() => false)
+                    const hasLegacyName = await db.connection().schema.hasColumn('shifts', 'name').catch(() => false)
+                    const shiftQuery = db.from('shifts').where('org_id', orgId)
+                    shiftQuery.where((builder) => {
+                        if (hasShiftName) {
+                            builder.whereRaw('LOWER(shift_name) = ?', [shiftName])
+                        }
+                        if (hasLegacyName) {
+                            builder.orWhereRaw('LOWER(name) = ?', [shiftName])
+                        }
+                    })
+                    const matchedShift = await shiftQuery.select('id').first()
+                    if (matchedShift) {
+                        targetShiftId = Number(matchedShift.id)
+                    }
+                }
+            }
+
+            if (!targetShiftId) {
+                return false
+            }
+
+            const effectiveFrom =
+                String(request.startDate || request.requestDate || DateTime.now().toISODate()).slice(0, 10)
+            const effectiveTo = request.endDate ? String(request.endDate).slice(0, 10) : effectiveFrom
+
+            const service = new AttendanceService()
+            await service.assignShifts(orgId, {
+                empList: [employeeId],
+                shiftRotArray: [
+                    {
+                        scheduledate: effectiveFrom,
+                        scheduledateto: effectiveTo >= effectiveFrom ? effectiveTo : effectiveFrom,
+                        shiftid: targetShiftId,
+                    },
+                ],
+            })
+            return true
+        } catch (error) {
+            console.warn('[AttendanceService] applyApprovedShiftChangeRequest warning:', error)
+            return false
+        }
     }
 
     async deleteShift(orgId: number, id: number) {

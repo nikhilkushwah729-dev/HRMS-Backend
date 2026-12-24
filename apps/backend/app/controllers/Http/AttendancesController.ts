@@ -55,6 +55,20 @@ export default class AttendancesController {
         })
     )
 
+    static shiftPlannerValidator = vine.compile(
+        vine.object({
+            empList: vine.array(vine.number()).optional(),
+            applyToAll: vine.boolean().optional(),
+            shiftRotArray: vine.array(
+                vine.object({
+                    scheduledate: vine.string().trim(),
+                    scheduledateto: vine.string().trim().nullable().optional(),
+                    shiftid: vine.number(),
+                })
+            ).minLength(1),
+        })
+    )
+
     static shiftValidator = vine.compile(
         vine.object({
             name: vine.string().trim().minLength(2).maxLength(100),
@@ -580,6 +594,47 @@ export default class AttendancesController {
         return response.ok({
             status: 'success',
             message: 'Shift deleted successfully',
+            data: result,
+        })
+    }
+
+    async getShiftPlanner({ auth, request, response }: HttpContext) {
+        const employee = auth.user!
+        const qs = request.qs()
+        const assignments = await this.attendanceService.getShiftAssignments(employee.orgId, {
+            search: qs.search ? String(qs.search) : undefined,
+            fromDate: qs.from_date ? String(qs.from_date) : undefined,
+            toDate: qs.to_date ? String(qs.to_date) : undefined,
+            employeeId: qs.employee_id ? Number(qs.employee_id) : undefined,
+            start: qs.start !== undefined ? Number(qs.start) : undefined,
+            end: qs.end !== undefined ? Number(qs.end) : undefined,
+        })
+
+        return response.ok({
+            status: 'success',
+            data: assignments,
+        })
+    }
+
+    async createShiftPlanner({ auth, request, response }: HttpContext) {
+        const employee = auth.user!
+        const data = await request.validateUsing(AttendancesController.shiftPlannerValidator)
+        const result = await this.attendanceService.assignShifts(employee.orgId, data)
+
+        return response.created({
+            status: 'success',
+            message: `Shift assigned to ${result.employeeCount} employee(s) successfully`,
+            data: result,
+        })
+    }
+
+    async deleteShiftPlanner({ auth, params, response }: HttpContext) {
+        const employee = auth.user!
+        const result = await this.attendanceService.deleteShiftAssignment(employee.orgId, Number(params.id))
+
+        return response.ok({
+            status: 'success',
+            message: 'Shift assignment deleted successfully',
             data: result,
         })
     }

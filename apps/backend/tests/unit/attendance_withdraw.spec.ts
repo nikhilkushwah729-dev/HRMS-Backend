@@ -6,6 +6,8 @@ import AttendancesController from '#controllers/Http/AttendancesController'
 import MediaUploadService from '#services/MediaUploadService'
 import Attendance from '#models/attendance'
 import Payroll from '#models/payroll'
+import db from '@adonisjs/lucid/services/db'
+import EnsureAttendanceRegularizationsColumns from '../../database/migrations/1780000075000_ensure_attendance_regularizations_columns.js'
 import { DateTime } from 'luxon'
 
 test.group('Attendance & Regularization Withdraw', () => {
@@ -215,5 +217,64 @@ test.group('Attendance & Regularization Withdraw', () => {
       () => attendanceService.withdrawAttendancePunch(reCheckedIn.id, tenantA.org.id, tenantA.admin.id, 'check_in'),
       /locked because payroll/
     )
+  })
+
+  test('auto-repairs legacy attendance_regularizations table missing check_in, check_out, admin_notes, rejection_reason, and updated_at', async ({ assert }) => {
+    const { tenantA } = await setupTestTenants()
+    const regService = new RegularizationService()
+
+    const recreateLegacyTable = async () => {
+      await db.rawQuery('PRAGMA foreign_keys=OFF;')
+      await db.rawQuery('DROP TABLE IF EXISTS attendance_regularizations;')
+      await db.rawQuery(`
+        CREATE TABLE attendance_regularizations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          employee_id INTEGER NOT NULL,
+          org_id INTEGER NOT NULL,
+          attendance_id INTEGER NULL,
+          regularization_date DATE NOT NULL,
+          type TEXT NOT NULL DEFAULT 'missed_punch',
+          reason TEXT NOT NULL,
+          status TEXT DEFAULT 'pending',
+          approved_by INTEGER NULL,
+          approved_at DATETIME NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+      `)
+      await db.rawQuery('PRAGMA foreign_keys=ON;')
+    }
+
+    // 1. Verify runtime ensure repairs legacy schema and submitRequest succeeds
+    await recreateLegacyTable()
+    ;(RegularizationService as any).isSchemaEnsured = false
+    ;(RegularizationService as any).schemaEnsurePromise = null
+
+    const created = await regService.submitRequest(tenantA.employee.id, tenantA.org.id, {
+      date: '2026-11-24',
+      checkIn: '14:11',
+      checkOut: '18:45',
+      type: 'missed_punch',
+      reason: 'test',
+    })
+
+    assert.equal(created.checkIn, '14:11')
+    assert.equal(created.checkOut, '18:45')
+    assert.equal(created.status, 'pending')
+
+    // 2. Verify forward migration repairs legacy schema as well
+    await recreateLegacyTable()
+    const migration = new EnsureAttendanceRegularizationsColumns(
+      db.connection(),
+      '1780000075000_ensure_attendance_regularizations_columns.ts'
+    )
+    await migration.execUp()
+
+    const columns = (await db.rawQuery('PRAGMA table_info(attendance_regularizations);')) as Array<{ name: string }>
+    const columnNames = new Set(columns.map((c) => c.name))
+    assert.isTrue(columnNames.has('check_in'))
+    assert.isTrue(columnNames.has('check_out'))
+    assert.isTrue(columnNames.has('admin_notes'))
+    assert.isTrue(columnNames.has('rejection_reason'))
+    assert.isTrue(columnNames.has('updated_at'))
   })
 })

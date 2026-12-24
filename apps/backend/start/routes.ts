@@ -290,6 +290,11 @@ router.group(() => {
   router.post('shifts', [AttendancesController, 'createShift']).use(middleware.permission({ permission: 'attendance_update' }))
   router.put('shifts/:id', [AttendancesController, 'updateShift']).use(middleware.permission({ permission: 'attendance_update' }))
   router.delete('shifts/:id', [AttendancesController, 'deleteShift']).use(middleware.permission({ permission: 'attendance_update' }))
+
+  // Shift Planner / Bulk Assignments
+  router.get('shift-planner', [AttendancesController, 'getShiftPlanner'])
+  router.post('shift-planner', [AttendancesController, 'createShiftPlanner']).use(middleware.permission({ permission: 'attendance_update' }))
+  router.delete('shift-planner/:id', [AttendancesController, 'deleteShiftPlanner']).use(middleware.permission({ permission: 'attendance_update' }))
 }).prefix('api/attendance').use(middleware.auth()).use(middleware.tenant()).use(middleware.subscription({ module: 'Attendance' }))
 
 const RegularizationsController = () => import('#controllers/Http/RegularizationsController')

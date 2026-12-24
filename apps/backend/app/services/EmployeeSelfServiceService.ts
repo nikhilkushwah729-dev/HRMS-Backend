@@ -2,6 +2,7 @@ import db from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 import { Exception } from '@adonisjs/core/exceptions'
 import Employee from '#models/employee'
+import AttendanceService from '#services/AttendanceService'
 
 type AuthEmployee = {
   id: number
@@ -11,8 +12,105 @@ type AuthEmployee = {
 }
 
 export default class EmployeeSelfServiceService {
+  private static isEssRequestsTableEnsured = false
+  private static essRequestsEnsurePromise: Promise<boolean> | null = null
   private readonly elevatedRoleIds = new Set([1, 2, 3])
   private readonly managerRoleId = 4
+
+  public static async ensureEssRequestsTable(): Promise<boolean> {
+    if (EmployeeSelfServiceService.isEssRequestsTableEnsured) return true
+    if (EmployeeSelfServiceService.essRequestsEnsurePromise) {
+      return EmployeeSelfServiceService.essRequestsEnsurePromise
+    }
+
+    EmployeeSelfServiceService.essRequestsEnsurePromise = (async () => {
+      try {
+        const hasTable = await db.connection().schema.hasTable('ess_requests').catch(() => false)
+        if (!hasTable) {
+          const isSqlite =
+            db.connection().dialect.name.includes('sqlite') ||
+            process.env.DB_CONNECTION === 'sqlite'
+
+          if (!isSqlite) {
+            try {
+              await db.rawQuery(`
+                CREATE TABLE IF NOT EXISTS \`ess_requests\` (
+                  \`id\` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                  \`org_id\` INT UNSIGNED NOT NULL,
+                  \`employee_id\` INT UNSIGNED NOT NULL,
+                  \`approver_employee_id\` INT UNSIGNED NULL,
+                  \`request_type\` VARCHAR(50) NOT NULL,
+                  \`title\` VARCHAR(180) NOT NULL,
+                  \`description\` TEXT NULL,
+                  \`request_date\` DATE NULL,
+                  \`start_date\` DATE NULL,
+                  \`end_date\` DATE NULL,
+                  \`amount\` DECIMAL(12,2) NULL,
+                  \`status\` VARCHAR(30) NOT NULL DEFAULT 'pending',
+                  \`attachment_url\` TEXT NULL,
+                  \`meta\` TEXT NULL,
+                  \`resolution_note\` TEXT NULL,
+                  \`resolved_at\` TIMESTAMP NULL,
+                  \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  \`updated_at\` TIMESTAMP NULL DEFAULT NULL,
+                  INDEX \`ess_requests_org_employee_status_idx\` (\`org_id\`, \`employee_id\`, \`status\`),
+                  INDEX \`ess_requests_org_type_idx\` (\`org_id\`, \`request_type\`),
+                  INDEX \`ess_requests_org_created_idx\` (\`org_id\`, \`created_at\`)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+              `)
+            } catch {}
+          }
+
+          const existsAfterRaw = await db
+            .connection()
+            .schema.hasTable('ess_requests')
+            .catch(() => false)
+
+          if (!existsAfterRaw) {
+            await db.connection().schema.createTable('ess_requests', (table) => {
+              table.increments('id').unsigned().primary()
+              table.integer('org_id').unsigned().notNullable()
+              table.integer('employee_id').unsigned().notNullable()
+              table.integer('approver_employee_id').unsigned().nullable()
+              table.string('request_type', 50).notNullable()
+              table.string('title', 180).notNullable()
+              table.text('description').nullable()
+              table.date('request_date').nullable()
+              table.date('start_date').nullable()
+              table.date('end_date').nullable()
+              table.decimal('amount', 12, 2).nullable()
+              table.string('status', 30).notNullable().defaultTo('pending')
+              table.text('attachment_url').nullable()
+              table.text('meta').nullable()
+              table.text('resolution_note').nullable()
+              table.timestamp('resolved_at').nullable()
+              table.timestamp('created_at').notNullable().defaultTo(db.rawQuery('CURRENT_TIMESTAMP'))
+              table.timestamp('updated_at').nullable()
+
+              table.index(['org_id', 'employee_id', 'status'], 'ess_requests_org_employee_status_idx')
+              table.index(['org_id', 'request_type'], 'ess_requests_org_type_idx')
+              table.index(['org_id', 'created_at'], 'ess_requests_org_created_idx')
+            })
+          }
+        }
+
+        const verified = await db.connection().schema.hasTable('ess_requests').catch(() => false)
+        if (verified) {
+          EmployeeSelfServiceService.isEssRequestsTableEnsured = true
+        }
+        return verified
+      } catch (error) {
+        console.warn('[EmployeeSelfServiceService] ensureEssRequestsTable warning:', error)
+        return false
+      } finally {
+        if (!EmployeeSelfServiceService.isEssRequestsTableEnsured) {
+          EmployeeSelfServiceService.essRequestsEnsurePromise = null
+        }
+      }
+    })()
+
+    return EmployeeSelfServiceService.essRequestsEnsurePromise
+  }
 
   private isElevatedRoleName(roleName: string) {
     const normalized = String(roleName || '').trim().toLowerCase()
@@ -241,6 +339,8 @@ export default class EmployeeSelfServiceService {
   }
 
   async getDashboard(employee: AuthEmployee) {
+    await EmployeeSelfServiceService.ensureEssRequestsTable()
+
     const today = DateTime.now()
     const startOfMonth = today.startOf('month').toISODate()!
     const endOfMonth = today.endOf('month').toISODate()!
@@ -287,6 +387,7 @@ export default class EmployeeSelfServiceService {
   }
 
   async listRequests(employee: AuthEmployee, filters: { type?: string; status?: string }) {
+    await EmployeeSelfServiceService.ensureEssRequestsTable()
     await this.assignMissingApprovers(employee.orgId)
 
     let query = this.baseRequestQuery(employee.orgId).where('request.employee_id', employee.id)
@@ -299,6 +400,7 @@ export default class EmployeeSelfServiceService {
   }
 
   async createRequest(employee: AuthEmployee, payload: any) {
+    await EmployeeSelfServiceService.ensureEssRequestsTable()
     const approverEmployeeId = await this.resolveApproverEmployeeId(employee, payload.approverEmployeeId)
 
     const [id] = await db.table('ess_requests').insert({
@@ -333,6 +435,7 @@ export default class EmployeeSelfServiceService {
       toDate?: string
     }
   ) {
+    await EmployeeSelfServiceService.ensureEssRequestsTable()
     await this.assignMissingApprovers(employee.orgId)
 
     const scope = await this.getApprovalScope(employee)
@@ -405,6 +508,16 @@ export default class EmployeeSelfServiceService {
       updated_at: DateTime.now().toFormat('yyyy-MM-dd HH:mm:ss'),
     })
 
+    if (payload.action === 'approved') {
+      await AttendanceService.applyApprovedShiftChangeRequest(employee.orgId, request.employeeId, {
+        title: request.title,
+        requestDate: request.requestDate ? String(request.requestDate) : null,
+        startDate: request.startDate ? String(request.startDate) : null,
+        endDate: request.endDate ? String(request.endDate) : null,
+        meta: request.meta,
+      })
+    }
+
     return this.getApprovalRequest(employee, requestId)
   }
 
@@ -439,11 +552,25 @@ export default class EmployeeSelfServiceService {
         updated_at: DateTime.now().toFormat('yyyy-MM-dd HH:mm:ss'),
       })
 
+    if (payload.action === 'approved') {
+      const approvedTargets = allowedRequests.filter((item) => allowedIds.has(Number(item.id)))
+      for (const req of approvedTargets) {
+        await AttendanceService.applyApprovedShiftChangeRequest(employee.orgId, req.employeeId, {
+          title: req.title,
+          requestDate: req.requestDate ? String(req.requestDate) : null,
+          startDate: req.startDate ? String(req.startDate) : null,
+          endDate: req.endDate ? String(req.endDate) : null,
+          meta: req.meta,
+        })
+      }
+    }
+
     const updatedRequests = await this.listApprovalRequests(employee, {})
     return updatedRequests.filter((item) => allowedIds.has(Number(item.id)))
   }
 
   async cancelRequest(employee: AuthEmployee, requestId: number) {
+    await EmployeeSelfServiceService.ensureEssRequestsTable()
     const existing = await db.from('ess_requests').where('id', requestId).where('employee_id', employee.id).where('org_id', employee.orgId).first()
     if (!existing) throw new Exception('Request not found', { status: 404 })
     if (!['pending', 'sent_back', 'draft'].includes(String(existing.status))) {
