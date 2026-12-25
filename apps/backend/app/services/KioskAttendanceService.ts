@@ -854,6 +854,13 @@ export default class KioskAttendanceService {
       return requestedType
     }
 
+    if (openAttendance && openAttendance.check_in) {
+      const checkInTime = DateTime.fromJSDate(new Date(openAttendance.check_in))
+      if (checkInTime.isValid && DateTime.now().diff(checkInTime, 'seconds').seconds < 120) {
+        throw new Exception('Already checked in just now. Please wait 2 minutes before checking out.', { status: 400 })
+      }
+    }
+
     return openAttendance ? 'check_out' : 'check_in'
   }
 
