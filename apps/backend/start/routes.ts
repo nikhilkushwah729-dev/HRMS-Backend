@@ -331,6 +331,7 @@ router.group(() => {
   router.delete('/types/:id', [LeavesController, 'destroyType'])
   router.post('/', [LeavesController, 'store'])
   router.put('/:id', [LeavesController, 'update'])
+  router.post('/:id/withdraw', [LeavesController, 'withdraw']).as('leaves.withdraw')
   router.put('/:id/status', [LeavesController, 'updateStatus'])
 }).prefix('api/leaves').use(middleware.auth()).use(middleware.tenant()).use(middleware.subscription({ module: 'Leaves' })).use(middleware.permission({ anyOf: ['leave_read', 'leave_create', 'leave_approve'] }))
 
@@ -513,6 +514,7 @@ router.post('api/invitations/:token/respond', [EmployeeInvitationsController, 'r
  */
 router.group(() => {
   router.get('/balances', [LeavesController, 'getBalances'])
+  router.get('/balances/all', [LeavesController, 'getAllBalances'])
   router.post('/balances/adjust', [LeavesController, 'adjustBalance'])
 }).prefix('api/leaves').use(middleware.auth()).use(middleware.tenant())
 

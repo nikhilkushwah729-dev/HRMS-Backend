@@ -5,6 +5,8 @@ import AuthorizationService from '#services/AuthorizationService'
 import { inject } from '@adonisjs/core'
 import vine from '@vinejs/vine'
 import LeaveBalance from '#models/leave_balance'
+import Employee from '#models/employee'
+import LeaveType from '#models/leave_type'
 
 @inject()
 export default class LeavesController {
@@ -277,6 +279,51 @@ export default class LeavesController {
     }
 
     /**
+     * Employee withdraws their own pending leave request
+     */
+    async withdraw({ auth, params, request, response }: HttpContext) {
+        const employee = auth.user!
+        const id = Number(params.id)
+        const reason = String(request.input('reason') || '').trim() || undefined
+        const leave = await this.leaveService.withdraw(id, employee.orgId, employee.id, reason)
+
+        await this.auditLogService.log({
+            orgId: employee.orgId,
+            employeeId: employee.id,
+            action: 'UPDATE',
+            module: 'leaves',
+            entityName: 'leaves',
+            entityId: id,
+            newValues: { status: 'cancelled', reason: reason || 'Withdrawn by employee' },
+            ctx: { request } as any,
+        })
+
+        return response.ok({
+            status: 'success',
+            message: 'Leave request withdrawn successfully',
+            data: leave,
+        })
+    }
+
+    /**
+     * Organization-wide employee leave balances (admin / approver only)
+     */
+    async getAllBalances({ auth, request, response }: HttpContext) {
+        const employee = auth.user!
+        const canView = await this.authorizationService.hasPermission(employee, 'leave_approve')
+        if (!canView) {
+            return response.forbidden({ status: 'error', message: 'You do not have permission to view organization leave balances.' })
+        }
+        const yearParam = Number(request.input('year'))
+        const year = Number.isInteger(yearParam) && yearParam > 0 ? yearParam : new Date().getFullYear()
+        const data = await this.leaveService.getAllEmployeeBalances(employee.orgId, year)
+        return response.ok({
+            status: 'success',
+            data,
+        })
+    }
+
+    /**
      * Adjust leave balance (admin only)
      */
     async adjustBalance({ auth, request, response }: HttpContext) {
@@ -290,27 +337,52 @@ export default class LeavesController {
         const year = data.year || new Date().getFullYear()
         const targetEmployeeId = data.employeeId || employee.id
 
-        // Check if balance exists
-        let balance = await LeaveBalance.query()
+        const targetEmployee = await Employee.query()
+            .where('id', targetEmployeeId)
+            .where('org_id', employee.orgId)
+            .first()
+        if (!targetEmployee) {
+            return response.notFound({ status: 'error', message: 'Employee not found in your organization.' })
+        }
+
+        const targetLeaveType = await LeaveType.query()
+            .where('id', data.leaveTypeId)
+            .where('org_id', employee.orgId)
+            .first()
+        if (!targetLeaveType) {
+            return response.notFound({ status: 'error', message: 'Leave type not found in your organization.' })
+        }
+
+        await this.leaveService.ensureLeaveBalancesTable()
+
+        // Look up base days_allowed so first adjustment adds cleanly instead of resetting to 0
+        const [existingType] = await LeaveBalance.query()
             .where('employee_id', targetEmployeeId)
             .where('leave_type_id', data.leaveTypeId)
             .where('year', year)
-            .first()
+            .limit(1)
+
+        // Check if balance exists
+        let balance = existingType || null
 
         if (balance) {
             // Update existing balance
-            balance.totalDays = balance.totalDays + data.adjustment
-            balance.remainingDays = balance.remainingDays + data.adjustment
+            balance.totalDays = Math.max(0, Number(balance.totalDays || 0) + data.adjustment)
+            balance.remainingDays = Math.max(0, Number(balance.remainingDays || 0) + data.adjustment)
             await balance.save()
         } else {
-            // Create new balance
+            const types = await this.leaveService.getLeaveTypes(employee.orgId, targetEmployeeId, year)
+            const matchedType: any = (types as any[]).find((t) => Number(t.id) === Number(data.leaveTypeId))
+            const baseTotal = Number(matchedType?.total ?? matchedType?.daysAllowed ?? 0)
+            const baseUsed = Number(matchedType?.used ?? 0)
+            const nextTotal = Math.max(0, baseTotal + data.adjustment)
             balance = await LeaveBalance.create({
                 employeeId: targetEmployeeId,
                 leaveTypeId: data.leaveTypeId,
                 year,
-                totalDays: data.adjustment > 0 ? data.adjustment : 0,
-                usedDays: 0,
-                remainingDays: data.adjustment > 0 ? data.adjustment : 0,
+                totalDays: nextTotal,
+                usedDays: baseUsed,
+                remainingDays: Math.max(0, nextTotal - baseUsed),
             })
         }
 

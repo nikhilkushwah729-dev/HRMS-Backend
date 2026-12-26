@@ -36,6 +36,33 @@ export default class LeaveService {
         },
     ]
 
+    private leaveBalancesTableEnsured = false
+
+    /**
+     * Ensure leave_balances exists even on TiDB/MySQL environments where migration wasn't run yet.
+     */
+    async ensureLeaveBalancesTable(): Promise<void> {
+        if (this.leaveBalancesTableEnsured) return
+        const hasTable = await db.connection().schema.hasTable('leave_balances')
+        if (!hasTable) {
+            await db.connection().schema.createTableIfNotExists('leave_balances', (table) => {
+                table.increments('id')
+                table.integer('employee_id').unsigned().notNullable()
+                table.integer('leave_type_id').unsigned().notNullable()
+                table.integer('year').notNullable()
+                table.decimal('total_days', 6, 2).notNullable().defaultTo(0)
+                table.decimal('used_days', 6, 2).notNullable().defaultTo(0)
+                table.decimal('remaining_days', 6, 2).notNullable().defaultTo(0)
+                table.timestamp('created_at', { useTz: false }).nullable()
+                table.timestamp('updated_at', { useTz: false }).nullable()
+                table.unique(['employee_id', 'leave_type_id', 'year'], {
+                    indexName: 'leave_balances_emp_type_year_uq',
+                })
+            })
+        }
+        this.leaveBalancesTableEnsured = true
+    }
+
     /**
      * List leaves for employee or organization
      */
@@ -58,7 +85,45 @@ export default class LeaveService {
      * Submit leave request
      */
     async create(employeeId: number, orgId: number, data: any) {
-        return await Leave.create({ ...data, employeeId, orgId, status: 'pending' })
+        const { requestKind, ...cleanData } = data || {}
+        const kindLabelMap: Record<string, string> = {
+            'short-day': '[Short Day Leave]',
+            'under-time': '[Time Off]',
+            'wfh': '[WFH]',
+            'outdoor-duty': '[Outdoor Duty]',
+        }
+        if (requestKind && kindLabelMap[String(requestKind)]) {
+            const prefix = kindLabelMap[String(requestKind)]
+            const rawReason = String(cleanData.reason || '').trim()
+            if (!rawReason.startsWith(prefix)) {
+                cleanData.reason = rawReason ? `${prefix} ${rawReason}` : prefix
+            }
+        }
+        return await Leave.create({ ...cleanData, employeeId, orgId, status: 'pending' })
+    }
+
+    /**
+     * Employee withdraws their own pending leave request
+     */
+    async withdraw(id: number, orgId: number, employeeId: number, reason?: string) {
+        const leave = await Leave.query().where('id', id).where('org_id', orgId).first()
+        if (!leave) {
+            throw new Exception('Leave request not found', { status: 404 })
+        }
+        if (leave.employeeId !== employeeId) {
+            throw new Exception('You can only withdraw your own leave request', { status: 403 })
+        }
+        if (leave.status !== 'pending') {
+            throw new Exception(`Only pending leave requests can be withdrawn (current status: ${leave.status})`, { status: 400 })
+        }
+        leave.status = 'cancelled'
+        leave.cancelledBy = employeeId
+        leave.cancelledAt = DateTime.now()
+        if (reason?.trim()) {
+            leave.rejectionNote = reason.trim()
+        }
+        await leave.save()
+        return leave
     }
 
     /**
@@ -72,7 +137,8 @@ export default class LeaveService {
         if (leave.status !== 'pending') {
             throw new Exception('Only pending leave requests can be updated', { status: 400 })
         }
-        leave.merge(data)
+        const { requestKind: _ignoredKind, ...cleanData } = data || {}
+        leave.merge(cleanData)
         await leave.save()
         return leave
     }
@@ -172,8 +238,26 @@ export default class LeaveService {
             usageByType.set(row.leave_type_id, Number(row.used_days || 0))
         }
 
+        const customTotalByType = new Map<number, number>()
+        try {
+            const balanceRows = await db
+                .from('leave_balances')
+                .where('employee_id', employeeId)
+                .where('year', targetYear)
+                .select('leave_type_id', 'total_days')
+            for (const row of balanceRows as Array<{ leave_type_id: number | null; total_days: string | number }>) {
+                if (!row.leave_type_id) continue
+                customTotalByType.set(Number(row.leave_type_id), Number(row.total_days || 0))
+            }
+        } catch {
+            // Gracefully fall back to leave_types.days_allowed if leave_balances table is unavailable
+        }
+
         return types.map((type, index) => {
-            const total = Number(type.daysAllowed || 0)
+            const baseTotal = Number(type.daysAllowed || 0)
+            const total = customTotalByType.has(type.id)
+                ? Number(customTotalByType.get(type.id))
+                : baseTotal
             const used = usageByType.get(type.id) || 0
             const remaining = Math.max(total - used, 0)
 
@@ -185,6 +269,82 @@ export default class LeaveService {
                 total,
                 used,
                 remaining,
+            }
+        })
+    }
+
+    /**
+     * Organization-wide leave balances matrix for admin view (Current / Previous year & Comp-Off)
+     */
+    async getAllEmployeeBalances(orgId: number, year?: number) {
+        const targetYear = year ?? DateTime.now().year
+        const [employees, types, usageRows] = await Promise.all([
+            Employee.query()
+                .where('org_id', orgId)
+                .where('status', 'active')
+                .preload('department')
+                .orderBy('first_name', 'asc'),
+            this.getLeaveTypes(orgId),
+            db
+                .from('leaves')
+                .where('org_id', orgId)
+                .where('status', 'approved')
+                .where('start_date', '>=', `${targetYear}-01-01`)
+                .where('start_date', '<=', `${targetYear}-12-31 23:59:59`)
+                .groupBy('employee_id', 'leave_type_id')
+                .select('employee_id', 'leave_type_id')
+                .sum('total_days as used_days'),
+        ])
+
+        if (employees.length === 0) {
+            return []
+        }
+
+        const employeeIds = employees.map((emp) => emp.id)
+        const customRows = await db
+            .from('leave_balances')
+            .whereIn('employee_id', employeeIds)
+            .where('year', targetYear)
+            .select('employee_id', 'leave_type_id', 'total_days')
+            .catch(() => [])
+
+        const usageMap = new Map<string, number>()
+        for (const row of usageRows as Array<{ employee_id: number; leave_type_id: number; used_days: string | number }>) {
+            usageMap.set(`${row.employee_id}:${row.leave_type_id}`, Number(row.used_days || 0))
+        }
+
+        const customMap = new Map<string, number>()
+        for (const row of (customRows || []) as Array<{ employee_id: number; leave_type_id: number; total_days: string | number }>) {
+            customMap.set(`${row.employee_id}:${row.leave_type_id}`, Number(row.total_days || 0))
+        }
+
+        const leaveTypesList = types as LeaveType[]
+        return employees.map((emp) => {
+            const balances = leaveTypesList.map((lt, idx) => {
+                const key = `${emp.id}:${lt.id}`
+                const total = customMap.has(key) ? customMap.get(key)! : Number(lt.daysAllowed || 0)
+                const used = usageMap.get(key) || 0
+                const remaining = Math.max(total - used, 0)
+                return {
+                    leaveTypeId: lt.id,
+                    typeName: lt.typeName,
+                    isPaid: Boolean(lt.isPaid),
+                    color: this.balanceColors[idx % this.balanceColors.length],
+                    total,
+                    used,
+                    remaining,
+                }
+            })
+            return {
+                employeeId: emp.id,
+                employeeCode: emp.employeeCode || '',
+                employeeName: `${emp.firstName || ''} ${emp.lastName || ''}`.trim() || emp.email,
+                department: emp.department?.departmentName || 'General',
+                year: targetYear,
+                totalAllocated: balances.reduce((s, b) => s + b.total, 0),
+                totalUsed: balances.reduce((s, b) => s + b.used, 0),
+                totalRemaining: balances.reduce((s, b) => s + b.remaining, 0),
+                balances,
             }
         })
     }
