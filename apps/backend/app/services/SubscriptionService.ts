@@ -786,16 +786,28 @@ export default class SubscriptionService {
     let realOrderId: string
 
     if (payload.gateway === 'razorpay') {
+      const keyId = String(env.get('RAZORPAY_KEY_ID', '') || '').trim()
+      const keySecret = String(env.get('RAZORPAY_KEY_SECRET', '') || '').trim()
+      if (!keyId || !keySecret) {
+        payment.status = 'failed'
+        payment.failureReason = 'Razorpay credentials are not configured on the server'
+        await payment.save()
+        throw new Exception(
+          'Razorpay credentials (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET) are not configured on the server.',
+          { status: 500 }
+        )
+      }
+
       const rzp = new Razorpay({
-        key_id: env.get('RAZORPAY_KEY_ID'),
-        key_secret: env.get('RAZORPAY_KEY_SECRET'),
+        key_id: keyId,
+        key_secret: keySecret,
       })
 
       let rzpOrder: { id: string }
       try {
         // Razorpay requires amount in paise (smallest currency unit): ₹1499 → 149900
         const amountInPaise = Math.round(amountINR * 100)
-        rzpOrder = await rzp.orders.create({
+        const orderPromise = rzp.orders.create({
           amount: amountInPaise,
           currency,
           receipt: `rcpt_${payment.id}`,
@@ -807,16 +819,23 @@ export default class SubscriptionService {
             purchaseMode: payload.purchaseMode || 'upgrade',
             addonsCount: String((payload.addons || []).length),
           },
-        }) as { id: string }
+        }) as Promise<{ id: string }>
+
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('Razorpay gateway timed out after 15 seconds')), 15000)
+        })
+
+        rzpOrder = await Promise.race([orderPromise, timeoutPromise])
       } catch (err: any) {
         // Mark payment as failed immediately — no orphan/stuck 'pending' rows
         payment.status = 'failed'
         payment.failureReason = err?.error?.description || err?.message || 'Razorpay order creation failed'
         await payment.save()
         logger.error({ err, orgId, planId: plan.id }, 'Razorpay orders.create() failed')
+        const isTimeout = String(payment.failureReason).toLowerCase().includes('timed out')
         throw new Exception(
           `Payment gateway error: ${payment.failureReason}. Please try again or contact support.`,
-          { status: 502 }
+          { status: isTimeout ? 504 : 502 }
         )
       }
 

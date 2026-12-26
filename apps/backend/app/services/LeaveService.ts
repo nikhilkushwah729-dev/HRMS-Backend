@@ -37,6 +37,43 @@ export default class LeaveService {
     ]
 
     private leaveBalancesTableEnsured = false
+    private leavesSchemaEnsured = false
+
+    /**
+     * Ensure leaves table has half-day & withdrawal columns on legacy TiDB/MySQL schemas.
+     */
+    async ensureLeavesSchema(): Promise<void> {
+        if (this.leavesSchemaEnsured) return
+        const hasTable = await db.connection().schema.hasTable('leaves')
+        if (!hasTable) return
+
+        const hasDurationType = await db.connection().schema.hasColumn('leaves', 'duration_type')
+        const hasHalfDaySession = await db.connection().schema.hasColumn('leaves', 'half_day_session')
+        const hasRejectionNote = await db.connection().schema.hasColumn('leaves', 'rejection_note')
+        const hasCancelledBy = await db.connection().schema.hasColumn('leaves', 'cancelled_by')
+        const hasCancelledAt = await db.connection().schema.hasColumn('leaves', 'cancelled_at')
+
+        if (!hasDurationType || !hasHalfDaySession || !hasRejectionNote || !hasCancelledBy || !hasCancelledAt) {
+            await db.connection().schema.alterTable('leaves', (table) => {
+                if (!hasDurationType) {
+                    table.string('duration_type', 20).notNullable().defaultTo('full_day')
+                }
+                if (!hasHalfDaySession) {
+                    table.string('half_day_session', 20).nullable()
+                }
+                if (!hasRejectionNote) {
+                    table.text('rejection_note').nullable()
+                }
+                if (!hasCancelledBy) {
+                    table.integer('cancelled_by').unsigned().nullable()
+                }
+                if (!hasCancelledAt) {
+                    table.timestamp('cancelled_at', { useTz: false }).nullable()
+                }
+            })
+        }
+        this.leavesSchemaEnsured = true
+    }
 
     /**
      * Ensure leave_balances exists even on TiDB/MySQL environments where migration wasn't run yet.
@@ -68,6 +105,7 @@ export default class LeaveService {
      */
     async list(orgId: number, employeeId?: number) {
         try {
+            await this.ensureLeavesSchema()
             const query = Leave.query()
             if (orgId) {
                 query.where((q) => q.where('org_id', orgId).orWhereNull('org_id'))
@@ -85,6 +123,7 @@ export default class LeaveService {
      * Submit leave request
      */
     async create(employeeId: number, orgId: number, data: any) {
+        await this.ensureLeavesSchema()
         const { requestKind, ...cleanData } = data || {}
         const kindLabelMap: Record<string, string> = {
             'short-day': '[Short Day Leave]',
@@ -106,6 +145,7 @@ export default class LeaveService {
      * Employee withdraws their own pending leave request
      */
     async withdraw(id: number, orgId: number, employeeId: number, reason?: string) {
+        await this.ensureLeavesSchema()
         const leave = await Leave.query().where('id', id).where('org_id', orgId).first()
         if (!leave) {
             throw new Exception('Leave request not found', { status: 404 })
@@ -130,6 +170,7 @@ export default class LeaveService {
      * Update leave request
      */
     async update(id: number, orgId: number, data: any) {
+        await this.ensureLeavesSchema()
         const leave = await Leave.query().where('id', id).where('org_id', orgId).first()
         if (!leave) {
             throw new Exception('Leave request not found', { status: 404 })
